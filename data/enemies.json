@@ -6,8 +6,9 @@
     "moveSpeed": 85,
     "contactDamage": 10,
     "contactInterval": 0.8,
-    "sprite": "res://assets/characters/enemy_grunt.png",
-    "spriteScale": 1.8
+    "sprite": "res://assets/tiny/tile_0108.png",
+    "spriteScale": 3,
+    "tint": "#ffffff"
   },
   "runner": {
     "name": "快速怪",
@@ -16,8 +17,9 @@
     "moveSpeed": 150,
     "contactDamage": 6,
     "contactInterval": 0.7,
-    "sprite": "res://assets/characters/enemy_runner.png",
-    "spriteScale": 1.6
+    "sprite": "res://assets/tiny/tile_0121.png",
+    "spriteScale": 3,
+    "tint": "#ffffff"
   },
   "tank": {
     "name": "重甲怪",
@@ -26,7 +28,8 @@
     "moveSpeed": 55,
     "contactDamage": 16,
     "contactInterval": 1,
-    "sprite": "res://assets/characters/enemy_tank.png",
-    "spriteScale": 2.2
+    "sprite": "res://assets/tiny/tile_0111.png",
+    "spriteScale": 4,
+    "tint": "#ffffff"
   }
 }

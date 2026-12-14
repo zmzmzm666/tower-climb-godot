@@ -5,8 +5,8 @@
   "moveSpeed": 60,
   "contactDamage": 18,
   "contactInterval": 1,
-  "sprite": "res://assets/characters/enemy_boss.png",
-  "spriteScale": 3.2,
+  "sprite": "res://assets/tiny/tile_0110.png",
+  "spriteScale": 6,
   "slam": {
     "cooldown": 3.5,
     "telegraphTime": 1,

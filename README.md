@@ -86,3 +86,9 @@
 ## 素材
 
 见 docs/素材许可.md。均为 Kenney CC0，可用于作品与再分发。
+
+## 截图验证（开发用）
+
+    xvfb-run -a godot --path . --resolution 960x600 -- --autoplay --preview-god
+
+自动试玩并把关键画面存到 /workspace/tower-climb-godot-preview/。--preview-god 只在截图时让玩家不受伤，方便截到后面几层；正常游玩不受影响。
