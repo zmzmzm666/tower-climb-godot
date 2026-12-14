@@ -42,6 +42,9 @@ var hud_nodes: Dictionary = {}
 var extra_box: VBoxContainer    # 面板里的附加内容：操作说明 / 已选强化图标 / 结算信息
 var _hurt_flash_screen: float = 0.0
 var _buff_signature: String = ""
+var more_popup: PanelContainer        # 第 4 轮：「+N」点击/点按后展开的浮层，内容与悬停提示相同
+var more_popup_catcher: Control        # 浮层打开时铺满画面，点浮层以外的地方关闭
+var more_popup_label: Label
 var _debug_checked: bool = false
 
 var _shots_done: Dictionary = {}
@@ -1125,6 +1128,7 @@ func _update_buff_chips() -> void:
 		return
 	_buff_signature = sig
 	hud_nodes.chips_built = true
+	_hide_more_popup()
 	var chips: HBoxContainer = hud_nodes.chips
 	for c in chips.get_children():
 		chips.remove_child(c)
@@ -1168,9 +1172,114 @@ func _make_more_chip(order: Array, counts: Dictionary, shown: int) -> PanelConta
 		var n := int(counts.get(str(u.id), 1))
 		lines.append("· %s%s：%s" % [str(u.name), (" ×%d" % n) if n > 1 else "", str(u.get("desc", ""))])
 	chip.tooltip_text = "\n".join(lines)
+	# 第 4 轮：触屏没有悬停，点一下（或鼠标点一下）也能展开同样的列表；再点一下或点别处收起。
+	# 原有悬停提示不变。
+	chip.gui_input.connect(_on_more_chip_input.bind(chip))
 	var t := _mk_label("+%d" % hidden, 14, Color(0.9, 0.86, 0.76))
+	t.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	chip.add_child(t)
 	return chip
+
+func _on_more_chip_input(event: InputEvent, chip: Control) -> void:
+	var pressed := false
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+		pressed = true
+	elif event is InputEventScreenTouch and event.pressed:
+		pressed = true
+	if not pressed or _is_echo_of_touch(event):
+		return
+	chip.accept_event()
+	if more_popup != null and more_popup.visible:
+		_hide_more_popup()
+	else:
+		_show_more_popup(chip)
+
+func _ensure_more_popup() -> void:
+	if more_popup != null:
+		return
+	var hud: CanvasLayer = get_node("HUD")
+	more_popup_catcher = Control.new()
+	more_popup_catcher.name = "BuffMoreCatcher"
+	more_popup_catcher.set_anchors_preset(Control.PRESET_FULL_RECT)
+	more_popup_catcher.mouse_filter = Control.MOUSE_FILTER_STOP
+	more_popup_catcher.visible = false
+	more_popup_catcher.gui_input.connect(_on_more_catcher_input)
+	hud.add_child(more_popup_catcher)
+	more_popup = PanelContainer.new()
+	more_popup.name = "BuffMorePopup"
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.1, 0.09, 0.12, 0.96)
+	sb.border_color = Color(0.72, 0.6, 0.38)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(6)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	more_popup.add_theme_stylebox_override("panel", sb)
+	more_popup.mouse_filter = Control.MOUSE_FILTER_STOP
+	more_popup.visible = false
+	more_popup_label = _mk_label("", 14, Color(0.95, 0.93, 0.9))
+	var hint := _mk_label("再点「+N」或点别处收起", 12, Color(0.72, 0.7, 0.66))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 4)
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(more_popup_label)
+	vb.add_child(hint)
+	more_popup.add_child(vb)
+	hud.add_child(more_popup)
+
+func _on_more_catcher_input(event: InputEvent) -> void:
+	var pressed := false
+	if event is InputEventMouseButton and event.pressed:
+		pressed = true
+	elif event is InputEventScreenTouch and event.pressed:
+		pressed = true
+	if pressed and not _is_echo_of_touch(event):
+		more_popup_catcher.accept_event()
+		_hide_more_popup()
+
+## 触屏点按会先后送来触摸事件和由触摸模拟的鼠标事件。只处理鼠标事件（项目默认开启触摸模拟鼠标），
+## 否则同一次点按会被当成两次点击，刚展开就又收起。若关闭了触摸模拟鼠标，则改为处理触摸事件。
+func _is_echo_of_touch(event: InputEvent) -> bool:
+	var emulate := bool(ProjectSettings.get_setting("input_devices/pointing/emulate_mouse_from_touch", true))
+	if emulate:
+		return event is InputEventScreenTouch
+	return event is InputEventMouseButton and event.device == InputEvent.DEVICE_ID_EMULATION
+
+func _show_more_popup(chip: Control) -> void:
+	if not is_instance_valid(chip):
+		return
+	_ensure_more_popup()
+	more_popup_label.text = chip.tooltip_text
+	# 打开期间暂时去掉悬停提示，避免鼠标悬停时两份内容叠在一起
+	chip.set_meta("more_tip", chip.tooltip_text)
+	chip.tooltip_text = ""
+	more_popup_catcher.visible = true
+	more_popup.visible = true
+	more_popup.reset_size()
+	await get_tree().process_frame
+	if not more_popup.visible or not is_instance_valid(chip):
+		return
+	var r := chip.get_global_rect()
+	var sz := more_popup.get_combined_minimum_size()
+	more_popup.size = sz
+	var x := clampf(r.end.x - sz.x, 8.0, maxf(8.0, canvas_size.x - sz.x - 8.0))
+	var y := r.end.y + 6.0
+	if y + sz.y > canvas_size.y - 8.0:
+		y = maxf(8.0, r.position.y - sz.y - 6.0)
+	more_popup.position = Vector2(x, y)
+
+func _hide_more_popup() -> void:
+	if more_popup == null or not more_popup.visible:
+		return
+	more_popup.visible = false
+	more_popup_catcher.visible = false
+	var chips: HBoxContainer = hud_nodes.get("chips")
+	if chips:
+		for c in chips.get_children():
+			if c.name == "BuffMore" and c.has_meta("more_tip") and not c.is_queued_for_deletion():
+				c.tooltip_text = str(c.get_meta("more_tip"))
 
 func _make_buff_chip(u: Dictionary, n: int) -> PanelContainer:
 	var chip := PanelContainer.new()
@@ -1395,6 +1504,7 @@ func _set_menu_backdrop(menu: bool) -> void:
 
 func _show_home() -> void:
 	state = State.HOME
+	_hide_more_popup()
 	_leave_combat_view()
 	_set_menu_backdrop(true)
 	_set_panel_compact(false)
@@ -1635,6 +1745,7 @@ func _toggle_optional(id: String) -> void:
 
 func _show_deck() -> void:
 	state = State.DECK
+	_hide_more_popup()
 	deck_draft_ids = saved_optional_ids.duplicate()
 	deck_notice = ""
 	overlay.visible = true
@@ -1644,7 +1755,8 @@ func _show_deck() -> void:
 	title_label.text = "局外配卡"
 	title_label.add_theme_font_size_override("font_size", 30)
 	var cap := int(ConfigDB.deck.get("optionalSlotCount", 3))
-	body_label.text = "本局牌组 = 固定基础牌 + 最多 %d 张自选牌。层间三选一只从本局牌组出现，不会额外加入池外的牌。（暂定）" % cap
+	# 第 4 轮：在句号后手动换行。网页版原来会在「最多 3」之后断开，把「3 张」拆到两行（试过不换行空格，Godot 仍会在那里断开）。
+	body_label.text = "本局牌组 = 固定基础牌 + 最多 %d 张自选牌。\n层间三选一只从本局牌组出现，不会额外加入池外的牌。（暂定）" % cap
 	body_label.add_theme_font_size_override("font_size", 15)
 	_rebuild_deck_editor()
 	note_label.text = "暂定规则：可选池、自选槽数量以后可能调整。局外解锁用于扩充收藏，不会一直往本局牌组里加牌。"
