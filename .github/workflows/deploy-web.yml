@@ -1,0 +1,52 @@
+name: Deploy web
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy-web
+  cancel-in-progress: true
+
+jobs:
+  export-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Godot 4.8 and export templates
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/godot" "$HOME/.local/share/godot/export_templates"
+          curl -fsSL -o /tmp/godot.zip https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
+          unzip -q /tmp/godot.zip -d "$HOME/godot"
+          chmod +x "$HOME/godot/Godot_v4.8-stable_linux.x86_64"
+          curl -fsSL -o /tmp/templates.tpz https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz
+          unzip -q /tmp/templates.tpz -d /tmp/templates
+          mv /tmp/templates/templates "$HOME/.local/share/godot/export_templates/4.8.stable"
+
+      - name: Export web
+        run: |
+          set -euo pipefail
+          mkdir -p export/web
+          "$HOME/godot/Godot_v4.8-stable_linux.x86_64" --headless --path . --export-release "Web" export/web/index.html
+          test -f export/web/index.html
+          test -f export/web/index.wasm
+          test -f export/web/index.pck
+          touch export/web/.nojekyll
+
+      - name: Publish to gh-pages
+        run: |
+          set -euo pipefail
+          cd export/web
+          rm -f .gitkeep
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "deploy: 从 main 自动导出网页"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages
