@@ -1,0 +1,9 @@
+{
+  "canvasWidth": 960,
+  "canvasHeight": 600,
+  "spawnMargin": 24,
+  "minSpawnDistanceFromPlayer": 220,
+  "hitFlashTime": 0.12,
+  "upgradeChoices": 3,
+  "allowRepeatUpgrades": true
+}

@@ -1,0 +1,16 @@
+{
+  "name": "塔守卫",
+  "radius": 36,
+  "hp": 420,
+  "moveSpeed": 60,
+  "contactDamage": 18,
+  "contactInterval": 1,
+  "sprite": "res://assets/characters/enemy_boss.png",
+  "spriteScale": 3.2,
+  "slam": {
+    "cooldown": 3.5,
+    "telegraphTime": 1,
+    "radius": 150,
+    "damage": 25
+  }
+}

@@ -1,0 +1,124 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/game_world.gd" id="1_game"]
+[ext_resource type="Texture2D" path="res://assets/ui/btn_blue.png" id="2_btn"]
+
+[node name="Main" type="Node2D"]
+script = ExtResource("1_game")
+
+[node name="HUD" type="CanvasLayer" parent="."]
+
+[node name="HudBar" type="PanelContainer" parent="HUD"]
+anchors_preset = 10
+anchor_right = 1.0
+offset_bottom = 72.0
+grow_horizontal = 2
+
+[node name="Margin" type="MarginContainer" parent="HUD/HudBar"]
+layout_mode = 2
+theme_override_constants/margin_left = 12
+theme_override_constants/margin_top = 8
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 8
+
+[node name="VBox" type="VBoxContainer" parent="HUD/HudBar/Margin"]
+layout_mode = 2
+
+[node name="Row1" type="HBoxContainer" parent="HUD/HudBar/Margin/VBox"]
+layout_mode = 2
+theme_override_constants/separation = 24
+
+[node name="HudFloor" type="Label" parent="HUD/HudBar/Margin/VBox/Row1"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "第 1 / 6 层"
+theme_override_font_sizes/font_size = 16
+
+[node name="HudRemain" type="Label" parent="HUD/HudBar/Margin/VBox/Row1"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "剩余怪物：0"
+theme_override_font_sizes/font_size = 16
+
+[node name="HudHp" type="Label" parent="HUD/HudBar/Margin/VBox/Row1"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "生命：100 / 100"
+theme_override_font_sizes/font_size = 16
+
+[node name="HudHpBar" type="ProgressBar" parent="HUD/HudBar/Margin/VBox"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+max_value = 100.0
+value = 100.0
+show_percentage = false
+
+[node name="HudBuffs" type="Label" parent="HUD/HudBar/Margin/VBox"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "已选强化：无"
+theme_override_font_sizes/font_size = 14
+
+[node name="Overlay" type="ColorRect" parent="HUD"]
+unique_name_in_owner = true
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0.05, 0.06, 0.09, 0.72)
+
+[node name="Center" type="CenterContainer" parent="HUD/Overlay"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Panel" type="VBoxContainer" parent="HUD/Overlay/Center"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TitleLabel" type="Label" parent="HUD/Overlay/Center/Panel"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 32
+text = "俯视角爬塔原型"
+horizontal_alignment = 1
+
+[node name="BodyLabel" type="Label" parent="HUD/Overlay/Center/Panel"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 15
+text = "说明"
+autowrap_mode = 3
+horizontal_alignment = 1
+
+[node name="NoteLabel" type="Label" parent="HUD/Overlay/Center/Panel"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.75, 0.78, 0.85, 1)
+theme_override_font_sizes/font_size = 13
+text = "备注"
+autowrap_mode = 3
+horizontal_alignment = 1
+
+[node name="ChoicesBox" type="VBoxContainer" parent="HUD/Overlay/Center/Panel"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="PrimaryBtn" type="Button" parent="HUD/Overlay/Center/Panel"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(200, 48)
+layout_mode = 2
+size_flags_horizontal = 4
+theme_override_font_sizes/font_size = 18
+text = "开始游戏"
+icon = ExtResource("2_btn")
+expand_icon = true

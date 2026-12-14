@@ -1,0 +1,84 @@
+# 俯视角爬塔原型（Godot）
+
+用于验证「俯视角、一层一层爬塔、构筑成长」设计的可迭代原型。
+技术路线：**Godot 4.8 + 导出网页**。配置与逻辑分离，方便之后和策划文档一起改。
+
+> 旧的纯 HTML 白模仍在 /workspace/tower-climb-proto，本仓库不依赖它，也不修改它。
+
+## Godot 版本
+
+- **Godot 4.8.stable**（官方 Linux x86_64）
+- 渲染：GL Compatibility（网页更稳）
+- 网页导出：关闭 Thread Support（export_presets 里 variant/thread_support=false），用普通静态服务器即可打开，不需要 COOP/COEP 响应头
+
+本机若使用其他小版本，请与 project.godot 里 config/features 对齐，并安装对应的 export templates。
+
+## 目录结构
+
+    tower-climb-godot/
+    ├── project.godot
+    ├── export_presets.cfg
+    ├── data/                       # JSON 配置表
+    ├── assets/                     # CC0 素材
+    ├── scenes/main.tscn
+    ├── scripts/
+    ├── docs/
+    ├── export/web/
+    └── README.md
+
+## 本地用编辑器打开
+
+1. 安装 Godot 4.8。
+2. 项目管理器 → Import → 选择本目录的 project.godot。
+3. 按 F5 运行。
+
+| 操作 | 按键 |
+| --- | --- |
+| 移动 | WASD / 方向键 |
+| 攻击 | 自动攻击索敌范围内最近敌人 |
+| 层间强化 | 鼠标点击，或数字键 1/2/3 |
+| 开始 / 重开 | 界面按钮 |
+
+## 配置在哪里
+
+全部在 data/*.json。改完后重新运行即可；已导出网页则需重新导出。
+字段说明见 docs/配置表说明.md。
+
+选用 JSON 而不是 Godot Resource：策划改表不需要打开 Godot，git diff 清晰，方便和设计表对照。
+
+## 导出网页
+
+预设名 Web（export_presets.cfg）：
+
+    godot --headless --path . --export-release "Web" export/web/index.html
+
+### 本地预览导出结果
+
+    cd export/web
+    python3 -m http.server 8080
+
+浏览器打开 http://127.0.0.1:8080/ 。不需要特殊响应头。
+
+说明：已关闭 Web Thread Support。若以后打开线程，服务器必须返回 COOP/COEP，否则 SharedArrayBuffer 不可用。
+
+## 当前实现了什么
+
+- 俯视角场地（Kenney 地砖）+ 角色 / 敌人精灵
+- 6 层爬塔：怪物数量有限，刷完停止；清完进下一层
+- 第 3 层 Boss「塔守卫」：接触伤害 + 范围震击（红色预警圈）
+- 层间三选一强化（占位数值）
+- 失败 / 通关 / 重新开始
+- 受伤闪白、伤害数字、子弹与受击火花
+- HUD：层数、剩余怪物、生命条、已选强化
+
+## 仍是暂定的
+
+- 攻击方式：自动锁最近敌人
+- 敌人 AI：直线追击 + 接触伤害
+- 构筑 / 牌库 / 局外解锁：未做
+- 数值与难度：占位，需试玩再调
+- 音效：未做
+
+## 素材
+
+见 docs/素材许可.md。均为 Kenney CC0，可用于作品与再分发。

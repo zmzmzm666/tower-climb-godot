@@ -1,0 +1,32 @@
+{
+  "grunt": {
+    "name": "普通怪",
+    "radius": 16,
+    "hp": 30,
+    "moveSpeed": 85,
+    "contactDamage": 10,
+    "contactInterval": 0.8,
+    "sprite": "res://assets/characters/enemy_grunt.png",
+    "spriteScale": 1.8
+  },
+  "runner": {
+    "name": "快速怪",
+    "radius": 12,
+    "hp": 18,
+    "moveSpeed": 150,
+    "contactDamage": 6,
+    "contactInterval": 0.7,
+    "sprite": "res://assets/characters/enemy_runner.png",
+    "spriteScale": 1.6
+  },
+  "tank": {
+    "name": "重甲怪",
+    "radius": 22,
+    "hp": 80,
+    "moveSpeed": 55,
+    "contactDamage": 16,
+    "contactInterval": 1,
+    "sprite": "res://assets/characters/enemy_tank.png",
+    "spriteScale": 2.2
+  }
+}

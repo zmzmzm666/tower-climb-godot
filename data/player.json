@@ -1,0 +1,13 @@
+{
+  "radius": 16,
+  "maxHp": 100,
+  "moveSpeed": 230,
+  "attackDamage": 12,
+  "attackInterval": 0.45,
+  "attackRange": 300,
+  "projectileSpeed": 560,
+  "projectileRadius": 5,
+  "invincibleTime": 0.6,
+  "sprite": "res://assets/characters/player.png",
+  "spriteScale": 2.0
+}

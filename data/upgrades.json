@@ -1,0 +1,58 @@
+[
+  {
+    "id": "atk_up",
+    "name": "锋利",
+    "desc": "攻击力 +5",
+    "effect": "attackDamageAdd",
+    "value": 5,
+    "icon": "res://assets/ui/icon_swords.png"
+  },
+  {
+    "id": "atk_pct",
+    "name": "蓄力",
+    "desc": "攻击力 +25%",
+    "effect": "attackDamageMul",
+    "value": 0.25,
+    "icon": "res://assets/ui/icon_swords.png"
+  },
+  {
+    "id": "atk_speed",
+    "name": "连射",
+    "desc": "攻击间隔缩短 15%",
+    "effect": "attackIntervalMul",
+    "value": -0.15,
+    "icon": "res://assets/ui/icon_fast.png"
+  },
+  {
+    "id": "range_up",
+    "name": "鹰眼",
+    "desc": "索敌范围 +80",
+    "effect": "attackRangeAdd",
+    "value": 80,
+    "icon": "res://assets/ui/icon_target.png"
+  },
+  {
+    "id": "speed_up",
+    "name": "轻身",
+    "desc": "移动速度 +12%",
+    "effect": "moveSpeedMul",
+    "value": 0.12,
+    "icon": "res://assets/ui/icon_fast.png"
+  },
+  {
+    "id": "hp_up",
+    "name": "强健",
+    "desc": "最大生命 +25 并回复 25",
+    "effect": "maxHpAdd",
+    "value": 25,
+    "icon": "res://assets/ui/icon_heart.png"
+  },
+  {
+    "id": "heal",
+    "name": "休整",
+    "desc": "回复 35 点生命",
+    "effect": "heal",
+    "value": 35,
+    "icon": "res://assets/ui/icon_heart.png"
+  }
+]

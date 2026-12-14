@@ -1,0 +1,14 @@
+.godot/
+*.translation
+export/web/*.wasm
+export/web/*.pck
+export/web/*.js
+export/web/*.html
+export/web/*.png
+export/web/*.svg
+export/web/*.worklet.js
+!export/web/.gitkeep
+!export/.gdignore
+*.tmp
+*~
+.DS_Store
