@@ -1,7 +1,7 @@
 extends Node2D
 ## 俯视角爬塔：玩法对齐 HTML 白模。配置来自 ConfigDB（data/*.json）。
 
-enum State { HOME, DECK, PLAYING, UPGRADE, GAMEOVER, VICTORY }
+enum State { HOME, DECK, COLLECTION, PLAYING, UPGRADE, GAMEOVER, VICTORY }
 
 var state: State = State.HOME
 var arena_size := Vector2(960, 600)
@@ -22,6 +22,7 @@ var autoplay_timer: float = 0.0
 var screenshot_stage: String = ""
 var preview_god: bool = false  # 仅截图验证用：-- --autoplay --preview-god，玩家不受伤
 var secondary_btn: Button
+var collection_btn: Button   # 第 5 轮：主页「局外收藏」入口（只展示，暂定）
 var button_row: HBoxContainer
 var saved_optional_ids: Array = []
 var deck_draft_ids: Array = []
@@ -142,7 +143,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			choose_upgrade(k - KEY_1)
 		elif k == KEY_M:
 			_toggle_mute()
-		elif (k == KEY_ENTER or k == KEY_SPACE or k == KEY_KP_ENTER) and (state == State.HOME or state == State.DECK or state == State.GAMEOVER or state == State.VICTORY):
+		elif (k == KEY_ENTER or k == KEY_SPACE or k == KEY_KP_ENTER) and (state == State.HOME or state == State.DECK or state == State.COLLECTION or state == State.GAMEOVER or state == State.VICTORY):
 			_on_primary_pressed()
 
 func _draw() -> void:
@@ -1449,10 +1450,26 @@ func _build_button_row() -> void:
 	secondary_btn.pressed.connect(_on_secondary_pressed)
 	button_row.add_child(primary_btn)
 	button_row.add_child(secondary_btn)
+	# 第 5 轮：局外收藏入口，样式同次按钮，只在主页显示
+	collection_btn = Button.new()
+	collection_btn.name = "CollectionBtn"
+	collection_btn.custom_minimum_size = Vector2(200, 56)
+	collection_btn.focus_mode = Control.FOCUS_NONE
+	for st in ["normal", "hover", "pressed", "focus"]:
+		collection_btn.add_theme_stylebox_override(st, secondary_btn.get_theme_stylebox(st))
+	for ck in ["font_color", "font_hover_color", "font_pressed_color"]:
+		collection_btn.add_theme_color_override(ck, Color(0.16, 0.12, 0.1))
+	collection_btn.add_theme_font_size_override("font_size", 22)
+	collection_btn.text = "局外收藏"
+	collection_btn.visible = false
+	collection_btn.pressed.connect(_on_collection_pressed)
+	button_row.add_child(collection_btn)
 	parent.add_child(button_row)
 	parent.move_child(button_row, idx)
 
 func _set_buttons(primary_text: String, secondary_text: String = "") -> void:
+	if collection_btn:
+		collection_btn.visible = false
 	primary_btn.text = primary_text
 	primary_btn.visible = primary_text != ""
 	secondary_btn.text = secondary_text
@@ -1539,6 +1556,7 @@ func _show_home() -> void:
 	note_label.add_theme_font_size_override("font_size", 13)
 	choices_box.visible = false
 	_set_buttons("开始爬塔", "局外配卡")
+	collection_btn.visible = true
 	_sync_panel_bg()
 	if not primary_btn.pressed.is_connected(_on_primary_pressed):
 		primary_btn.pressed.connect(_on_primary_pressed)
@@ -1741,6 +1759,109 @@ func _toggle_optional(id: String) -> void:
 		deck_draft_ids.append(id)
 	Sfx.play("ui_click")
 	_rebuild_deck_editor()
+	_sync_panel_bg()
+
+func _on_collection_pressed() -> void:
+	if state != State.HOME:
+		return
+	Sfx.play("ui_click")
+	_show_collection()
+
+## 第 5 轮：局外收藏雏形（暂定）。只展示当前已拥有的牌，并说明各张在本局牌组里的位置。
+## 只读：不写存档，不改 saved_optional_ids，不影响 _build_run_deck。
+func _collection_card(u: Dictionary, where: String, where_col: Color) -> PanelContainer:
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.custom_minimum_size = Vector2(0, 42)
+	var csb := _flat_choice_style(Color(0.9, 0.9, 0.92), Color(0.55, 0.52, 0.5))
+	csb.content_margin_top = 4
+	csb.content_margin_bottom = 4
+	card.add_theme_stylebox_override("panel", csb)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	card.add_child(row)
+	if u.has("icon"):
+		var ic := TextureRect.new()
+		ic.texture = _tex(str(u.icon))
+		ic.custom_minimum_size = Vector2(28, 28)
+		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(ic)
+	var texts := VBoxContainer.new()
+	texts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	texts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	texts.add_theme_constant_override("separation", 0)
+	row.add_child(texts)
+	texts.add_child(_mk_label(str(u.get("name", "")), 17, Color(0.15, 0.1, 0.08)))
+	var ds := _mk_label(str(u.get("desc", "")), 13, Color(0.32, 0.27, 0.23))
+	ds.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ds.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	texts.add_child(ds)
+	var tag := _mk_label(where, 14, where_col)
+	tag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	tag.custom_minimum_size = Vector2(72, 0)
+	tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	row.add_child(tag)
+	return card
+
+func _show_collection() -> void:
+	state = State.COLLECTION
+	_hide_more_popup()
+	_set_menu_backdrop(true)
+	_set_panel_compact(true)
+	overlay.visible = true
+	_panel_colors(Color(0.16, 0.12, 0.1))
+	title_label.text = "局外收藏（暂定）"
+	title_label.add_theme_font_size_override("font_size", 28)
+	body_label.text = "收藏只做展示，不会改变本局牌组。\n本局牌组仍 = 固定基础牌 + 最多 %d 张自选牌，自选只从可选池里挑。" % int(ConfigDB.deck.get("optionalSlotCount", 3))
+	body_label.add_theme_font_size_override("font_size", 15)
+	_clear_extra()
+	extra_box.visible = true
+
+	var base_ids: Array = []
+	for raw in ConfigDB.deck.get("baseUpgradeIds", []):
+		base_ids.append(str(raw))
+	var pool_ids: Array = []
+	for raw in ConfigDB.deck.get("optionalPoolIds", []):
+		pool_ids.append(str(raw))
+	var owned: Array = []
+	var groups := {"base": 0, "pool": 0, "other": 0}
+	for u in ConfigDB.upgrades:
+		var uid := str(u.get("id", ""))
+		owned.append(u)
+		if base_ids.has(uid):
+			groups.base += 1
+		elif pool_ids.has(uid):
+			groups.pool += 1
+		else:
+			groups.other += 1
+	var summary := "已拥有 %d 张：固定基础牌 %d 张 · 可选池 %d 张" % [owned.size(), groups.base, groups.pool]
+	if groups.other > 0:
+		summary += " · 暂未放入配卡 %d 张" % groups.other
+	extra_box.add_child(_section_label(summary))
+
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 8)
+	grid.add_theme_constant_override("v_separation", 4)
+	for u in owned:
+		var uid := str(u.get("id", ""))
+		if base_ids.has(uid):
+			grid.add_child(_collection_card(u, "基础牌", Color(0.2, 0.32, 0.5)))
+		elif pool_ids.has(uid):
+			var picked := saved_optional_ids.has(uid)
+			grid.add_child(_collection_card(u, "可选池 · 已选" if picked else "可选池", Color(0.2, 0.45, 0.22) if picked else Color(0.45, 0.4, 0.36)))
+		else:
+			grid.add_child(_collection_card(u, "暂未放入", Color(0.5, 0.47, 0.45)))
+	extra_box.add_child(grid)
+
+	note_label.text = "暂定雏形：以后局外解锁只扩充收藏和可选池；不改自选槽数量，不往本局牌组加牌，无付费。"
+	note_label.add_theme_font_size_override("font_size", 13)
+	choices_box.visible = false
+	_set_buttons("返回主页")
 	_sync_panel_bg()
 
 func _show_deck() -> void:
@@ -2037,6 +2158,9 @@ func _on_primary_pressed() -> void:
 			start_run()
 		State.DECK:
 			_confirm_deck()
+		State.COLLECTION:
+			Sfx.play("ui_click")
+			_show_home()
 		State.GAMEOVER, State.VICTORY:
 			Sfx.play("ui_click")
 			_show_home()
@@ -2060,6 +2184,7 @@ func get_debug_state() -> Dictionary:
 	match state:
 		State.HOME: state_name = "HOME"
 		State.DECK: state_name = "DECK"
+		State.COLLECTION: state_name = "COLLECTION"
 		State.PLAYING: state_name = "PLAYING"
 		State.UPGRADE: state_name = "UPGRADE"
 		State.GAMEOVER: state_name = "GAMEOVER"
