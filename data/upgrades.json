@@ -61,5 +61,32 @@
     "value": 35,
     "icon": "res://assets/tiny/tile_0114.png",
     "category": "回复"
+  },
+  {
+    "id": "atk_up_small",
+    "name": "磨刃",
+    "desc": "攻击力 +3",
+    "effect": "attackDamageAdd",
+    "value": 3,
+    "icon": "res://assets/tiny/tile_0130.png",
+    "category": "攻击"
+  },
+  {
+    "id": "hp_up_small",
+    "name": "坚韧",
+    "desc": "最大生命 +15 并回复 15",
+    "effect": "maxHpAdd",
+    "value": 15,
+    "icon": "res://assets/tiny/tile_0120.png",
+    "category": "生命"
+  },
+  {
+    "id": "atk_speed_small",
+    "name": "快手",
+    "desc": "攻击间隔缩短 10%",
+    "effect": "attackIntervalMul",
+    "value": -0.1,
+    "icon": "res://assets/tiny/tile_0119.png",
+    "category": "攻速"
   }
 ]

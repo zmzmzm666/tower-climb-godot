@@ -1,8 +1,9 @@
 {
-  "_comment": "暂定：固定基础牌 + 少量自选槽。局内三选一从「本局牌组」抽取，不做完整局外解锁成长线。",
+  "_comment": "暂定：固定基础牌 + 少量自选槽。可选池多于自选槽，玩家从池里挑最多 optionalSlotCount 张。局内三选一从「本局牌组」抽取，不做完整局外解锁成长线。",
+  "saveVersion": 2,
   "optionalSlotCount": 3,
   "allowDuplicateOptional": false,
   "baseUpgradeIds": ["atk_up", "atk_speed", "hp_up", "heal"],
-  "optionalPoolIds": ["atk_pct", "range_up", "speed_up"],
-  "defaultOptionalIds": ["atk_pct", "range_up", "speed_up"]
+  "optionalPoolIds": ["atk_pct", "range_up", "speed_up", "atk_up_small", "hp_up_small", "atk_speed_small"],
+  "defaultOptionalIds": []
 }
