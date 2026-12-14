@@ -957,13 +957,14 @@ func _build_hud() -> void:
 	var rem_box := VBoxContainer.new()
 	rem_box.add_theme_constant_override("separation", 3)
 	rem_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	rem_box.custom_minimum_size = Vector2(150, 0)
+	# 第 6 轮：最小宽度从 150 收窄到 126（「剩余怪物：10 / 10」文字宽度），把空出来的宽度让给强化区
+	rem_box.custom_minimum_size = Vector2(126, 0)
 	row.add_child(rem_box)
 	var rem := _mk_label("剩余怪物：0", 18)
 	rem_box.add_child(rem)
 	hud_nodes.remain = rem
 	var fbar := ProgressBar.new()
-	fbar.custom_minimum_size = Vector2(150, 8)
+	fbar.custom_minimum_size = Vector2(126, 8)
 	fbar.show_percentage = false
 	fbar.max_value = 1
 	fbar.value = 0
@@ -984,13 +985,14 @@ func _build_hud() -> void:
 	var hp_box := VBoxContainer.new()
 	hp_box.add_theme_constant_override("separation", 3)
 	hp_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	hp_box.custom_minimum_size = Vector2(190, 0)
+	# 第 6 轮：最小宽度从 190 收窄到 140（「生命：100 / 100」文字约 130），把空出来的宽度让给强化区
+	hp_box.custom_minimum_size = Vector2(140, 0)
 	row.add_child(hp_box)
 	var hp := _mk_label("生命：100 / 100", 18)
 	hp_box.add_child(hp)
 	hud_nodes.hp = hp
 	var hbar := ProgressBar.new()
-	hbar.custom_minimum_size = Vector2(190, 12)
+	hbar.custom_minimum_size = Vector2(140, 12)
 	hbar.show_percentage = false
 	hbar.max_value = 100
 	hbar.value = 100
