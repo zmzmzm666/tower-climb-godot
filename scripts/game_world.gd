@@ -102,6 +102,7 @@ func _ready() -> void:
 	_build_ui_styles()
 	_build_hud()
 	_build_extra_box()
+	get_viewport().size_changed.connect(_on_viewport_size_changed)
 	# URL / 命令行自动试玩：?autoplay=1 或 -- --autoplay
 	for arg in OS.get_cmdline_user_args():
 		if arg == "--autoplay" or arg.begins_with("autoplay"):
@@ -491,6 +492,7 @@ func start_floor(idx: int) -> void:
 	banner = {"text": str(f.name), "hint": str(f.get("hint", "")), "comp": _floor_composition(f), "time": bt, "max_time": bt}
 	Sfx.play("floor_start")
 	state = State.PLAYING
+	_apply_stretch_for_state()
 	_hide_overlay()
 	if autoplay:
 		call_deferred("_shot_floor_when_visible", floor_index + 1)
@@ -1369,6 +1371,7 @@ func _clear_extra() -> void:
 
 func _hide_overlay() -> void:
 	overlay.visible = false
+	_reset_menu_zoom()
 	if panel_bg:
 		panel_bg.visible = false
 	for c in choices_box.get_children():
@@ -1957,15 +1960,87 @@ func _build_ui_styles() -> void:
 
 var panel_bg: PanelContainer
 
+## 竖屏 / 窄屏时放大局外页面（主页、局外配卡、局外收藏）：
+## 窗口比 960x600 更「高」时，局外页面改用 expand 拉伸，让画面占满窗口高度方向多出来的空间，
+## 再把面板连同底图按可用空间等比放大；战斗、强化三选一、结算仍用原来的 keep 拉伸，布局不变。
+## 窗口宽高比不小于 1.45 时（常见横屏窗口）完全不改。
+const MENU_ZOOM_MAX := 2.0
+## 只在窗口宽高比小于 1.45 时启用（例如 4:3、竖屏）。常见的横屏窗口如 1000x660、1280x800 比例约 1.5～1.6，保持原样。
+const MENU_ZOOM_MAX_WINDOW_RATIO := 1.45
+const MENU_ZOOM_MARGIN := 8.0
+var menu_zoom := 1.0
+
+func _is_menu_state() -> bool:
+	return state == State.HOME or state == State.DECK or state == State.COLLECTION
+
+func _window_is_taller_than_base() -> bool:
+	var ws := Vector2(DisplayServer.window_get_size())
+	if ws.x <= 0.0 or ws.y <= 0.0:
+		return false
+	return ws.x / ws.y < MENU_ZOOM_MAX_WINDOW_RATIO
+
+func _apply_stretch_for_state() -> void:
+	var win := get_window()
+	var want := Window.CONTENT_SCALE_ASPECT_EXPAND if (_is_menu_state() and _window_is_taller_than_base()) else Window.CONTENT_SCALE_ASPECT_KEEP
+	if win.content_scale_aspect != want:
+		win.content_scale_aspect = want
+
+func _menu_zoom_nodes() -> Array:
+	var nodes: Array = []
+	var center := overlay.get_node_or_null("Center")
+	if center:
+		nodes.append(center)
+	if panel_bg:
+		nodes.append(panel_bg)
+	return nodes
+
+func _reset_menu_zoom() -> void:
+	menu_zoom = 1.0
+	for n in _menu_zoom_nodes():
+		(n as Control).scale = Vector2.ONE
+
+func _apply_menu_zoom() -> void:
+	_apply_stretch_for_state()
+	# 拉伸方式改变后画面大小要等之后的画面更新才变，等两次画面更新再算放大倍数
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if panel_bg == null or not overlay.visible or not _is_menu_state():
+		_reset_menu_zoom()
+		return
+	_reset_menu_zoom()
+	if not _window_is_taller_than_base():
+		return
+	var vp := get_viewport().get_visible_rect().size
+	var bg := panel_bg.size
+	if bg.x <= 0.0 or bg.y <= 0.0:
+		return
+	var z := minf((vp.x - MENU_ZOOM_MARGIN * 2.0) / bg.x, (vp.y - MENU_ZOOM_MARGIN * 2.0) / bg.y)
+	z = clampf(z, 1.0, MENU_ZOOM_MAX)
+	if z <= 1.001:
+		return
+	menu_zoom = z
+	var pivot := vp * 0.5
+	for n in _menu_zoom_nodes():
+		var c := n as Control
+		c.pivot_offset = pivot - c.position
+		c.scale = Vector2(z, z)
+
+func _on_viewport_size_changed() -> void:
+	_apply_stretch_for_state()
+	if overlay.visible:
+		_sync_panel_bg()
+
 func _sync_panel_bg() -> void:
 	if panel_bg == null:
 		return
 	await get_tree().process_frame
 	await get_tree().process_frame
 	panel_bg.visible = overlay.visible
+	_reset_menu_zoom()
 	var pad := Vector2(34, 14) if panel_compact else Vector2(34, 26)
 	panel_bg.position = panel.global_position - pad
 	panel_bg.size = panel.size + pad * 2.0
+	_apply_menu_zoom()
 
 # 当前属性 → 选了这个强化之后的属性（只用于显示）
 func _upgrade_preview(u: Dictionary) -> String:
