@@ -79,6 +79,10 @@
 - 数值与难度：占位，需试玩再调
 - 音效：未做
 
+## 中文字体
+
+网页端打包了 Noto Sans SC 子集（SIL OFL），避免 Web 导出缺字。完整许可见 assets/licenses/NotoSansCJKsc_OFL_LICENSE.txt。
+
 ## 素材
 
 见 docs/素材许可.md。均为 Kenney CC0，可用于作品与再分发。
