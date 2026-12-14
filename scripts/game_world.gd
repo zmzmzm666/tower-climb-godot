@@ -2026,9 +2026,13 @@ func _apply_menu_zoom() -> void:
 		c.scale = Vector2(z, z)
 
 func _on_viewport_size_changed() -> void:
-	_apply_stretch_for_state()
-	if overlay.visible:
+	# 第 8 轮：面板显示时不在这里直接改拉伸方式。网页版在窗口大小变化的同时改拉伸方式，
+	# 画面会按变化前的比例画出，竖屏 / 窄窗口的局外页面会被上下压小（例如横屏切回竖屏后的主页）。
+	# 面板显示时交给 _sync_panel_bg，等之后的画面更新再改；没有面板时（战斗中）仍直接改回 keep。
+	if overlay.visible and panel_bg != null:
 		_sync_panel_bg()
+	else:
+		_apply_stretch_for_state()
 
 func _sync_panel_bg() -> void:
 	if panel_bg == null:
