@@ -5,5 +5,10 @@
   "minSpawnDistanceFromPlayer": 220,
   "hitFlashTime": 0.12,
   "upgradeChoices": 3,
-  "allowRepeatUpgrades": true
+  "allowRepeatUpgrades": true,
+  "hudHeight": 66,
+  "lowHpRatio": 0.3,
+  "showEnemyLabels": true,
+  "showSpawnMarkers": true,
+  "floorBannerTime": 2.4
 }

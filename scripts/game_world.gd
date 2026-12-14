@@ -22,7 +22,20 @@ var autoplay_timer: float = 0.0
 var screenshot_stage: String = ""
 var preview_god: bool = false  # 仅截图验证用：-- --autoplay --preview-god，玩家不受伤
 
+var canvas_size := Vector2(960, 600)
+var hud_height: float = 66.0
+var run_time: float = 0.0
+var kills: int = 0
+var floor_time: float = 0.0
+var spawn_markers: Array = []   # 即将刷出的敌人位置提示（只是表现）
+var hud_nodes: Dictionary = {}
+var extra_box: VBoxContainer    # 面板里的附加内容：操作说明 / 已选强化图标 / 结算信息
+var _hurt_flash_screen: float = 0.0
+var _buff_signature: String = ""
+var _debug_checked: bool = false
+
 var _shots_done: Dictionary = {}
+var preview_prefix: String = ""
 const PREVIEW_DIR := "/workspace/tower-climb-godot-preview"
 
 func _maybe_shot(key: String, delay: float = 0.0) -> void:
@@ -39,7 +52,7 @@ func _maybe_shot(key: String, delay: float = 0.0) -> void:
 	await get_tree().process_frame
 	var img: Image = get_viewport().get_texture().get_image()
 	DirAccess.make_dir_recursive_absolute(PREVIEW_DIR)
-	var path := "%s/%s.png" % [PREVIEW_DIR, key]
+	var path := "%s/%s%s.png" % [PREVIEW_DIR, preview_prefix, key]
 	img.save_png(path)
 	print("SHOT ", path)
 
@@ -68,14 +81,25 @@ var _ui_font: Font = preload("res://assets/fonts/NotoSansSC-Game.otf")
 
 func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	canvas_size = Vector2(float(ConfigDB.settings.get("canvasWidth", 960)), float(ConfigDB.settings.get("canvasHeight", 600)))
+	hud_height = float(ConfigDB.settings.get("hudHeight", 66))
+	# 场地放在 HUD 下方，顶部的墙不会再被 HUD 挡住
+	arena_size = Vector2(canvas_size.x, canvas_size.y - hud_height)
 	_build_ui_styles()
-	arena_size = Vector2(float(ConfigDB.settings.get("canvasWidth", 960)), float(ConfigDB.settings.get("canvasHeight", 600)))
+	_build_hud()
+	_build_extra_box()
 	# URL / 命令行自动试玩：?autoplay=1 或 -- --autoplay
 	for arg in OS.get_cmdline_user_args():
 		if arg == "--autoplay" or arg.begins_with("autoplay"):
 			autoplay = true
 		if arg == "--preview-god":
 			preview_god = true
+		if arg.begins_with("--shot-prefix="):
+			preview_prefix = arg.get_slice("=", 1)
+		if arg == "--shot-title":
+			call_deferred("_shot_title")
+		if arg == "--hurt-player":
+			call_deferred("_debug_hurt")
 	if OS.has_feature("web"):
 		# 网页端可通过 query 开启
 		pass
@@ -93,31 +117,48 @@ func _process(dt: float) -> void:
 	if autoplay:
 		_update_autoplay(dt)
 		_autoplay_event_shots()
+	_check_debug_args()
 	queue_redraw()
 	_update_hud()
 
 func _unhandled_input(event: InputEvent) -> void:
-	if state == State.UPGRADE and event is InputEventKey and event.pressed and not event.echo:
+	if event is InputEventKey and event.pressed and not event.echo:
 		var k: int = event.keycode
-		if k >= KEY_1 and k <= KEY_9:
+		if state == State.UPGRADE and k >= KEY_1 and k <= KEY_9:
 			choose_upgrade(k - KEY_1)
+		elif k == KEY_M:
+			_toggle_mute()
+		elif (k == KEY_ENTER or k == KEY_SPACE or k == KEY_KP_ENTER) and (state == State.TITLE or state == State.GAMEOVER or state == State.VICTORY):
+			_on_primary_pressed()
 
 func _draw() -> void:
+	# 背景（HUD 后面）
+	draw_rect(Rect2(Vector2.ZERO, canvas_size), Color(0.06, 0.05, 0.07), true)
+	draw_set_transform(Vector2(0, hud_height), 0.0, Vector2.ONE)
 	_draw_floor()
 	if player.is_empty():
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		return
+	# 楼层整体色调：不同层用不同颜色区分（floors.json 的 overlayTint）
+	var f: Dictionary = ConfigDB.floors[floor_index]
+	var ov := _col(f.get("overlayTint", "#000000"), Color.BLACK)
+	if ov.r + ov.g + ov.b > 0.01:
+		draw_rect(Rect2(Vector2.ZERO, arena_size), Color(ov, 0.16), true)
 	# attack range
 	if state == State.PLAYING or state == State.UPGRADE:
 		draw_arc(player.pos, player.attack_range, 0, TAU, 64, Color(0.2, 0.35, 0.55, 0.22), 2.0)
+	# spawn markers
+	for m in spawn_markers:
+		var base: Dictionary = ConfigDB.enemies.get(str(m.kind), {})
+		var mc := _col(base.get("markerColor", "#ffffff"), Color.WHITE)
+		var prog: float = 1.0 - float(m.timer) / float(m.max_time)
+		var rr: float = float(base.get("radius", 16)) + 14.0 - 10.0 * prog
+		draw_arc(m.pos, rr, 0, TAU, 24, Color(mc, 0.35 + 0.6 * prog), 3.0)
+		draw_circle(m.pos, rr * 0.35, Color(mc, 0.25 + 0.4 * prog))
 	# boss telegraph
 	for e in enemies:
 		if e.get("is_boss", false) and e.slam.phase == "telegraph":
-			var cfg: Dictionary = ConfigDB.boss.slam
-			var prog: float = 1.0 - float(e.slam.timer) / float(cfg.telegraphTime)
-			var r: float = float(cfg.radius)
-			draw_circle(e.pos, r, Color(1, 0.25, 0.2, 0.18 + 0.22 * prog))
-			draw_arc(e.pos, r, 0, TAU, 64, Color(1, 0.2, 0.15, 0.95), 4.0)
-			draw_arc(e.pos, r * prog, 0, TAU, 64, Color(1, 0.85, 0.8, 0.8), 2.0)
+			_draw_boss_telegraph(e)
 	# slam rings
 	for fx in effects:
 		if fx.type == "ring":
@@ -129,12 +170,16 @@ func _draw() -> void:
 		_draw_marker(e.pos, e.radius, _enemy_color(e))
 	_draw_marker(player.pos, player.radius, Color(0.25, 0.65, 1.0))
 	# enemies
+	var show_labels := bool(ConfigDB.settings.get("showEnemyLabels", true))
 	for e in enemies:
 		var tex: Texture2D = _tex(e.sprite)
 		var col := Color.WHITE
 		if e.flash > 0.0:
 			col = Color(2.6, 2.6, 2.6, 1)  # 受击闪白
 		var sc: float = e.sprite_scale
+		var age: float = float(e.get("spawn_age", 1.0))
+		if age < 0.25:
+			sc *= 0.4 + 0.6 * (age / 0.25)   # 刷出时从小变大
 		var sz: Vector2 = (tex.get_size() * sc).floor()
 		var flip: float = -1.0 if e.pos.x > player.pos.x else 1.0
 		var bob: float = 0.0
@@ -143,10 +188,10 @@ func _draw() -> void:
 		var rect := Rect2(e.pos - sz * 0.5 + Vector2(0, bob - 4.0), sz)
 		rect.position = rect.position.floor()
 		if flip < 0.0:
-			draw_set_transform(Vector2(e.pos.x * 2.0, 0), 0.0, Vector2(-1, 1))
+			draw_set_transform(Vector2(e.pos.x * 2.0, hud_height), 0.0, Vector2(-1, 1))
 		draw_texture_rect(tex, rect, false, col)
 		if flip < 0.0:
-			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+			draw_set_transform(Vector2(0, hud_height), 0.0, Vector2.ONE)
 		if e.is_boss or e.hp < e.max_hp:
 			var w: float = 110.0 if e.is_boss else maxf(e.radius * 2.0, 36.0)
 			var y: float = e.pos.y - sz.y * 0.5 - 14.0
@@ -159,6 +204,15 @@ func _draw() -> void:
 			var lp := Vector2(e.pos.x - lw * 0.5, e.pos.y + sz.y * 0.5 + 14.0)
 			draw_rect(Rect2(lp.x - 6, lp.y - 16, lw + 12, 22), Color(0.35, 0.05, 0.05, 0.85), true)
 			draw_string(_ui_font, lp, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 0.9, 0.75))
+		elif show_labels and str(e.kind) != "grunt":
+			# 非普通怪在脚下标出种类名，颜色和脚下标记一致
+			var base: Dictionary = ConfigDB.enemies.get(str(e.kind), {})
+			var lb := str(base.get("label", ""))
+			if lb != "":
+				var lw2: float = _ui_font.get_string_size(lb, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+				var lp2 := Vector2(e.pos.x - lw2 * 0.5, e.pos.y + e.radius * 0.55 + e.radius * 0.42 + 20.0)
+				draw_string_outline(_ui_font, lp2, lb, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, 3, Color(0, 0, 0, 0.8))
+				draw_string(_ui_font, lp2, lb, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, _enemy_color(e).lightened(0.25))
 	# projectiles: bright bolt with a short trail
 	for p in projectiles:
 		var dir: Vector2 = p.vel.normalized()
@@ -179,10 +233,10 @@ func _draw() -> void:
 		var prect := Rect2(player.pos - psz * 0.5 + Vector2(0, -4), psz)
 		prect.position = prect.position.floor()
 		if pflip < 0.0:
-			draw_set_transform(Vector2(player.pos.x * 2.0, 0), 0.0, Vector2(-1, 1))
+			draw_set_transform(Vector2(player.pos.x * 2.0, hud_height), 0.0, Vector2(-1, 1))
 		draw_texture_rect(ptex, prect, false, pcol)
 		if pflip < 0.0:
-			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+			draw_set_transform(Vector2(0, hud_height), 0.0, Vector2.ONE)
 	# effects
 	for fx in effects:
 		match str(fx.type):
@@ -205,10 +259,10 @@ func _draw() -> void:
 					draw_line(a1, a2, Color(1, 0.9, 0.45, 1.0 - prog), 3.0)
 			"muzzle":
 				var prog2: float = 1.0 - fx.time / fx.max_time
-				draw_set_transform(fx.pos, fx.angle, Vector2.ONE)
+				draw_set_transform(fx.pos + Vector2(0, hud_height), fx.angle, Vector2.ONE)
 				var L: float = 18.0 * (1.0 - prog2 * 0.5)
 				draw_colored_polygon(PackedVector2Array([Vector2(0, -6), Vector2(L, 0), Vector2(0, 6), Vector2(5, 0)]), Color(1, 0.95, 0.6, 1.0 - prog2))
-				draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+				draw_set_transform(Vector2(0, hud_height), 0.0, Vector2.ONE)
 			"death":
 				var prog3: float = 1.0 - fx.time / fx.max_time
 				var fade: float = 1.0 - prog3
@@ -223,23 +277,115 @@ func _draw() -> void:
 					var pp: Vector2 = fx.pos + Vector2.from_angle(ang2) * (fx.radius * 0.4 + 46.0 * prog3) + Vector2(0, 20.0 * prog3 * prog3)
 					var ps: float = 6.0 * fade + 1.0
 					draw_rect(Rect2(pp - Vector2(ps, ps) * 0.5, Vector2(ps, ps)), Color(fx.color, fade), true)
-	# banner
+	# 玩家受伤：场地边缘泛红
+	if _hurt_flash_screen > 0.0:
+		var ha: float = 0.55 * _hurt_flash_screen / 0.25
+		for i in range(6):
+			var inset: float = i * 5.0
+			draw_rect(Rect2(inset, inset, arena_size.x - inset * 2.0, arena_size.y - inset * 2.0), Color(1, 0.1, 0.1, ha * (1.0 - i / 6.0) * 0.35), false, 5.0)
+	# 低生命提示
+	if state == State.PLAYING and player.hp > 0.0 and player.hp / player.max_hp <= float(ConfigDB.settings.get("lowHpRatio", 0.3)):
+		var pulse: float = 0.25 + 0.2 * sin(Time.get_ticks_msec() / 160.0)
+		draw_rect(Rect2(2, 2, arena_size.x - 4, arena_size.y - 4), Color(1, 0.15, 0.1, pulse), false, 4.0)
+	# 楼层提示横幅
 	if not banner.is_empty() and state == State.PLAYING:
-		var a: float = min(1.0, float(banner.time))
-		var bt := str(banner.text)
-		var bw: float = _ui_font.get_string_size(bt, HORIZONTAL_ALIGNMENT_LEFT, -1, 40).x
-		var bp := Vector2(arena_size.x * 0.5 - bw * 0.5, 170)
-		draw_rect(Rect2(bp.x - 24, bp.y - 44, bw + 48, 60), Color(0.05, 0.04, 0.06, 0.6 * a), true)
-		draw_string_outline(_ui_font, bp, bt, HORIZONTAL_ALIGNMENT_LEFT, -1, 40, 6, Color(0, 0, 0, a))
-		draw_string(_ui_font, bp, bt, HORIZONTAL_ALIGNMENT_LEFT, -1, 40, Color(1, 1, 1, a))
+		_draw_banner()
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+func _draw_banner() -> void:
+	var mt: float = float(banner.get("max_time", 2.4))
+	var t: float = float(banner.time)
+	var a: float = min(1.0, t / 0.5) * min(1.0, (mt - t) / 0.25)
+	var cx: float = arena_size.x * 0.5
+	var bt := str(banner.text)
+	var hint := str(banner.get("hint", ""))
+	var comp: Array = banner.get("comp", [])
+	var bw: float = _ui_font.get_string_size(bt, HORIZONTAL_ALIGNMENT_LEFT, -1, 38).x
+	var hw: float = _ui_font.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x if hint != "" else 0.0
+	var cw: float = 0.0
+	for c in comp:
+		cw += 34.0 + _ui_font.get_string_size(str(c.text), HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x + 18.0
+	var box_w: float = maxf(maxf(bw, hw), cw) + 64.0
+	var box_h: float = 118.0 if hint != "" or not comp.is_empty() else 64.0
+	var top: float = 96.0
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.06, 0.05, 0.08, 0.82 * a)
+	sb.border_color = Color(0.85, 0.72, 0.45, 0.9 * a)
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(8)
+	draw_style_box(sb, Rect2(cx - box_w * 0.5, top, box_w, box_h))
+	var is_boss_floor: bool = bool(ConfigDB.floors[floor_index].get("isBoss", false))
+	var title_col := Color(1, 0.55, 0.45, a) if is_boss_floor else Color(1, 0.95, 0.82, a)
+	draw_string_outline(_ui_font, Vector2(cx - bw * 0.5, top + 46), bt, HORIZONTAL_ALIGNMENT_LEFT, -1, 38, 6, Color(0, 0, 0, a))
+	draw_string(_ui_font, Vector2(cx - bw * 0.5, top + 46), bt, HORIZONTAL_ALIGNMENT_LEFT, -1, 38, title_col)
+	if hint != "":
+		draw_string(_ui_font, Vector2(cx - hw * 0.5, top + 74), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color(0.9, 0.88, 0.84, a))
+	if not comp.is_empty():
+		var x: float = cx - cw * 0.5
+		for c in comp:
+			var tex: Texture2D = _tex(str(c.sprite))
+			var isz := Vector2(28, 28)
+			draw_texture_rect(tex, Rect2(Vector2(x, top + 84), isz), false, Color(1, 1, 1, a))
+			x += 34.0
+			var tw: float = _ui_font.get_string_size(str(c.text), HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+			draw_string(_ui_font, Vector2(x, top + 104), str(c.text), HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(c.color, a))
+			x += tw + 18.0
+
+func _draw_boss_telegraph(e: Dictionary) -> void:
+	var cfg: Dictionary = ConfigDB.boss.slam
+	var total: float = maxf(0.01, float(cfg.telegraphTime))
+	var prog: float = clampf(1.0 - float(e.slam.timer) / total, 0.0, 1.0)
+	var r: float = float(cfg.radius)
+	var pulse: float = 0.5 + 0.5 * sin(Time.get_ticks_msec() / (90.0 if prog > 0.7 else 160.0))
+	draw_circle(e.pos, r, Color(1, 0.2, 0.15, 0.16 + 0.2 * prog))
+	# 由内向外填充的圆，表示离震击还有多久
+	draw_circle(e.pos, r * prog, Color(1, 0.3, 0.2, 0.22 + 0.12 * pulse))
+	draw_arc(e.pos, r, 0, TAU, 72, Color(1, 0.15, 0.1, 0.85 + 0.15 * pulse), 5.0)
+	# 外圈倒计时弧
+	draw_arc(e.pos, r + 8.0, -PI * 0.5, -PI * 0.5 + TAU * (1.0 - prog), 72, Color(1, 0.9, 0.5, 0.95), 4.0)
+	# 斜纹提示
+	for i in range(8):
+		var ang: float = TAU * i / 8.0 + PI / 8.0
+		var p1: Vector2 = e.pos + Vector2.from_angle(ang) * (r - 14.0)
+		var p2: Vector2 = e.pos + Vector2.from_angle(ang) * (r - 2.0)
+		draw_line(p1, p2, Color(1, 0.85, 0.6, 0.8), 3.0)
+	var inside: bool = player.pos.distance_to(e.pos) <= r + player.radius
+	var warn := str(cfg.get("warningText", "震击"))
+	var txt := warn + " %.1f" % maxf(0.0, float(e.slam.timer))
+	var fs := 22
+	var tw: float = _ui_font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	var tp := Vector2(e.pos.x - tw * 0.5, e.pos.y - r - 16.0)
+	if tp.y < 26.0:
+		tp.y = e.pos.y + r + 30.0
+	draw_rect(Rect2(tp.x - 10, tp.y - 24, tw + 20, 32), Color(0.3, 0.02, 0.02, 0.85), true)
+	draw_string(_ui_font, tp, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1, 0.92, 0.7))
+	if inside:
+		# 玩家站在圈内时，在玩家头顶提示
+		var t2 := "快离开！"
+		var w2: float = _ui_font.get_string_size(t2, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x
+		var p3 := Vector2(player.pos.x - w2 * 0.5, player.pos.y - player.radius - 34.0)
+		draw_string_outline(_ui_font, p3, t2, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, 4, Color(0, 0, 0, 0.9))
+		draw_string(_ui_font, p3, t2, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(1, 0.35, 0.3))
+		draw_arc(player.pos, player.radius + 12.0, 0, TAU, 32, Color(1, 0.3, 0.25, 0.6 + 0.4 * pulse), 3.0)
 
 func _enemy_color(e: Dictionary) -> Color:
 	if e.is_boss:
-		return Color(0.95, 0.2, 0.2)
+		return _col(ConfigDB.boss.get("markerColor", "#f23333"), Color(0.95, 0.2, 0.2))
+	var base: Dictionary = ConfigDB.enemies.get(str(e.kind), {})
+	if base.has("markerColor"):
+		return _col(base.markerColor, Color.WHITE)
 	match str(e.kind):
 		"runner": return Color(1.0, 0.85, 0.25)
 		"tank": return Color(0.75, 0.4, 0.95)
 		_: return Color(1.0, 0.45, 0.3)
+
+func _col(v, fallback: Color) -> Color:
+	if v is Color:
+		return v
+	var s := str(v)
+	if Color.html_is_valid(s):
+		return Color.html(s)
+	return fallback
 
 func _draw_marker(pos: Vector2, radius: float, col: Color) -> void:
 	var rx: float = radius + 6.0
@@ -248,28 +394,46 @@ func _draw_marker(pos: Vector2, radius: float, col: Color) -> void:
 	for i in range(28):
 		var a := TAU * i / 28.0
 		pts.append(pos + Vector2(cos(a) * rx, sin(a) * ry + radius * 0.55))
-	draw_colored_polygon(pts, Color(0, 0, 0, 0.28))
+	# 用缩放的圆画椭圆阴影。draw_colored_polygon 在部分显卡 / 浏览器上会把阴影拉成拖尾状的三角，
+	# 之前的截图里角色身后的深色三角就是这个原因。
+	var base_t := Vector2(0, hud_height)
+	draw_set_transform(base_t + pos + Vector2(0, radius * 0.55), 0.0, Vector2(1.0, ry / rx))
+	draw_circle(Vector2.ZERO, rx, Color(0, 0, 0, 0.28))
+	draw_set_transform(base_t, 0.0, Vector2.ONE)
 	var ring := pts.duplicate()
 	ring.append(pts[0])
 	draw_polyline(ring, Color(col, 0.9), 2.5)
 
 func _draw_floor() -> void:
-	# 地面：浅色石砖，间隔铺一点变化砖
+	var f: Dictionary = ConfigDB.floors[floor_index] if not ConfigDB.floors.is_empty() else {}
+	var ftint := _col(f.get("floorTint", "#ffffff"), Color.WHITE)
+	var wtint := _col(f.get("wallTint", "#ffffff"), Color.WHITE)
+	# 地面：石砖，间隔铺一点变化砖
 	var cols := int(ceil(arena_size.x / TILE))
 	var rows := int(ceil(arena_size.y / TILE))
 	for cx in range(cols):
 		for cy in range(rows):
 			var tex: Texture2D = floor_tex_alt if ((cx * 7 + cy * 13) % 11 == 0) else floor_tex
-			draw_texture_rect(tex, Rect2(cx * TILE, cy * TILE, TILE, TILE), false)
+			draw_texture_rect(tex, Rect2(cx * TILE, cy * TILE, TILE, TILE), false, ftint)
 	# 边界：一圈石墙，做出塔内房间的感觉（只是表现，不参与碰撞）
 	for cx in range(cols):
 		for cy in range(rows):
 			if cx == 0 or cy == 0 or cx == cols - 1 or cy == rows - 1:
 				var wt: Texture2D = wall_tex_alt if ((cx + cy) % 4 == 0) else wall_tex
-				draw_texture_rect(wt, Rect2(cx * TILE, cy * TILE, TILE, TILE), false)
+				draw_texture_rect(wt, Rect2(cx * TILE, cy * TILE, TILE, TILE), false, wtint)
 	# 房间内侧阴影，强调边界
 	var inner := Rect2(TILE, TILE, arena_size.x - TILE * 2.0, arena_size.y - TILE * 2.0)
 	draw_rect(inner, Color(0, 0, 0, 0.35), false, 3.0)
+
+func _floor_composition(f: Dictionary) -> Array:
+	var out: Array = []
+	if f.get("isBoss", false):
+		out.append({"sprite": str(ConfigDB.boss.sprite), "text": "%s ×1" % str(ConfigDB.boss.name), "color": _col(ConfigDB.boss.get("markerColor", "#f23333"), Color.RED).lightened(0.3)})
+	for s in f.spawns:
+		var kind := str(s.type)
+		var base: Dictionary = ConfigDB.enemies.get(kind, {})
+		out.append({"sprite": str(base.get("sprite", "")), "text": "%s ×%d" % [str(base.get("name", kind)), int(s.count)], "color": _col(base.get("markerColor", "#ffffff"), Color.WHITE).lightened(0.2)})
+	return out
 
 func _tex(path: String) -> Texture2D:
 	if _tex_cache.has(path):
@@ -282,6 +446,9 @@ func start_run() -> void:
 	player = _new_player()
 	picked_upgrades.clear()
 	floor_index = 0
+	run_time = 0.0
+	kills = 0
+	Sfx.play("ui_click")
 	start_floor(0)
 
 func start_floor(idx: int) -> void:
@@ -289,6 +456,8 @@ func start_floor(idx: int) -> void:
 	enemies.clear()
 	projectiles.clear()
 	effects.clear()
+	spawn_markers.clear()
+	floor_time = 0.0
 	var f: Dictionary = ConfigDB.floors[floor_index]
 	var normal: Array = []
 	for s in f.spawns:
@@ -299,8 +468,10 @@ func start_floor(idx: int) -> void:
 	if f.get("isBoss", false):
 		spawn_queue.insert(0, "boss")
 	total_this_floor = spawn_queue.size()
-	spawn_timer = 0.3
-	banner = {"text": str(f.name), "time": 1.8}
+	spawn_timer = 0.6
+	var bt := float(ConfigDB.settings.get("floorBannerTime", 2.4))
+	banner = {"text": str(f.name), "hint": str(f.get("hint", "")), "comp": _floor_composition(f), "time": bt, "max_time": bt}
+	Sfx.play("floor_start")
 	state = State.PLAYING
 	_hide_overlay()
 	if autoplay:
@@ -407,24 +578,41 @@ func _update_player(dt: float) -> void:
 				"life": 2.0,
 			})
 			player.attack_timer = player.attack_interval
+			Sfx.play("attack")
 			player.facing = a
 			if absf(cos(a)) > 0.05:
 				player.face_left = cos(a) < 0.0
 			effects.append({"type": "muzzle", "pos": player.pos + Vector2.from_angle(a) * (player.radius + 8.0), "angle": a, "time": 0.09, "max_time": 0.09})
 
 func _update_spawning(dt: float) -> void:
+	floor_time += dt
+	run_time += dt
+	if _hurt_flash_screen > 0.0:
+		_hurt_flash_screen -= dt
+	for m in spawn_markers:
+		if not m.spawned:
+			m.timer -= dt
+			if m.timer <= 0.0:
+				_spawn_enemy(str(m.kind), m.pos)
+				m.spawned = true
+	spawn_markers = spawn_markers.filter(func(m): return not m.spawned)
 	if spawn_queue.is_empty():
 		return
 	spawn_timer -= dt
 	if spawn_timer <= 0.0:
-		_spawn_enemy(str(spawn_queue.pop_front()))
+		var kind := str(spawn_queue.pop_front())
+		if bool(ConfigDB.settings.get("showSpawnMarkers", true)) and kind != "boss":
+			var base: Dictionary = ConfigDB.enemies[kind]
+			spawn_markers.append({"kind": kind, "pos": _find_spawn_pos(float(base.radius)), "timer": 0.45, "max_time": 0.45, "spawned": false})
+		else:
+			_spawn_enemy(kind)
 		spawn_timer = float(ConfigDB.floors[floor_index].spawnInterval)
 
-func _spawn_enemy(kind: String) -> void:
+func _spawn_enemy(kind: String, at_pos = null) -> void:
 	var f: Dictionary = ConfigDB.floors[floor_index]
 	var is_boss := kind == "boss"
 	var base: Dictionary = ConfigDB.boss if is_boss else ConfigDB.enemies[kind]
-	var pos := _find_spawn_pos(float(base.radius))
+	var pos: Vector2 = at_pos if at_pos != null else _find_spawn_pos(float(base.radius))
 	var hp_mul := float(f.get("hpMultiplier", 1.0))
 	var dmg_mul := float(f.get("damageMultiplier", 1.0))
 	var e := {
@@ -445,8 +633,11 @@ func _spawn_enemy(kind: String) -> void:
 		"sprite": str(base.sprite),
 		"sprite_scale": float(base.get("spriteScale", 1.3)),
 		"slam": {"phase": "cooldown", "timer": float(ConfigDB.boss.slam.cooldown) * 0.5, "x": 0.0, "y": 0.0},
+		"spawn_age": 0.0,
 	}
 	enemies.append(e)
+	if is_boss:
+		Sfx.play("boss_appear")
 	if autoplay and is_boss:
 		call_deferred("_shot_boss_when_visible")
 
@@ -473,12 +664,15 @@ func _hurt_player(dmg: float) -> void:
 	player.hp -= dmg
 	player.invincible = float(ConfigDB.player.invincibleTime)
 	player.hurt_flash = 0.18
+	_hurt_flash_screen = 0.25
+	Sfx.play("player_hurt")
 	effects.append({"type": "text", "pos": player.pos + Vector2(-8, -player.radius - 22), "text": "-%d" % int(round(dmg)), "color": Color(1, 0.45, 0.4), "time": 0.8, "size": 20})
 
 func _update_enemies(dt: float) -> void:
 	for e in enemies:
 		if e.flash > 0.0:
 			e.flash -= dt
+		e.spawn_age = float(e.get("spawn_age", 1.0)) + dt
 		if e.contact_timer > 0.0:
 			e.contact_timer -= dt
 		var d: float = e.pos.distance_to(player.pos)
@@ -502,6 +696,7 @@ func _update_boss_slam(b: Dictionary, dt: float) -> void:
 		if s.timer <= 0.0:
 			s.phase = "telegraph"
 			s.timer = float(cfg.telegraphTime)
+			Sfx.play("boss_telegraph")
 	elif s.phase == "telegraph":
 		if s.timer <= 0.0:
 			s.x = b.pos.x
@@ -511,6 +706,7 @@ func _update_boss_slam(b: Dictionary, dt: float) -> void:
 			if player.pos.distance_to(center) <= float(cfg.radius) + player.radius:
 				_hurt_player(float(cfg.damage) * dmg_mul)
 			effects.append({"type": "ring", "pos": center, "radius": float(cfg.radius), "time": 0.35, "max_time": 0.35})
+			Sfx.play("boss_slam")
 			s.phase = "cooldown"
 			s.timer = float(cfg.cooldown)
 
@@ -529,11 +725,14 @@ func _update_projectiles(dt: float) -> void:
 				e.flash = hit_flash
 				effects.append({"type": "text", "pos": p.pos + Vector2(-6, -e.radius - 10), "text": str(int(round(p.damage))), "color": Color(1, 0.96, 0.62), "time": 0.6, "size": 16})
 				effects.append({"type": "spark", "pos": p.pos, "time": 0.22, "max_time": 0.22})
+				Sfx.play("hit")
 				p.life = 0.0
 				break
 	projectiles = projectiles.filter(func(p): return p.life > 0.0)
 	for e in enemies:
 		if e.hp <= 0.0:
+			kills += 1
+			Sfx.play("boss_death" if e.is_boss else "enemy_death")
 			effects.append({"type": "death", "pos": e.pos, "sprite": e.sprite, "scale": e.sprite_scale, "radius": e.radius, "color": _enemy_color(e), "seed": randf() * TAU, "time": 0.45 if not e.is_boss else 0.9, "max_time": 0.45 if not e.is_boss else 0.9})
 	enemies = enemies.filter(func(e): return e.hp > 0.0)
 
@@ -548,11 +747,13 @@ func _on_floor_cleared() -> void:
 	if floor_index >= ConfigDB.floors.size() - 1:
 		state = State.VICTORY
 		_show_end(true)
+		Sfx.play("victory")
 		if autoplay:
 			call_deferred("_maybe_shot", "04_victory")
 		return
 	state = State.UPGRADE
 	_show_upgrade()
+	Sfx.play("floor_clear")
 	if autoplay:
 		autoplay_timer = 0.0
 		call_deferred("_maybe_shot", "02_upgrade", 0.3)
@@ -560,6 +761,7 @@ func _on_floor_cleared() -> void:
 func _on_player_dead() -> void:
 	state = State.GAMEOVER
 	_show_end(false)
+	Sfx.play("gameover")
 	if autoplay:
 		call_deferred("_maybe_shot", "04_gameover")
 
@@ -597,25 +799,303 @@ func choose_upgrade(i: int) -> void:
 	if i < 0 or i >= current_choices.size():
 		return
 	apply_upgrade(current_choices[i])
+	Sfx.play("upgrade_pick")
 	start_floor(floor_index + 1)
 
+# ---------------------------------------------------------------- HUD
+
+func _mk_label(text: String, size: int, color: Color = Color(0.95, 0.93, 0.9)) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", color)
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
+
+func _chip_style(bg: Color, border: Color) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(6)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 3
+	sb.content_margin_bottom = 3
+	return sb
+
+func _build_hud() -> void:
+	var hud_bar: PanelContainer = get_node("HUD/HudBar")
+	hud_bar.offset_bottom = hud_height
+	var hsb := StyleBoxFlat.new()
+	hsb.bg_color = Color(0.09, 0.08, 0.11, 0.98)
+	hsb.border_color = Color(0.72, 0.6, 0.38)
+	hsb.border_width_bottom = 3
+	hud_bar.add_theme_stylebox_override("panel", hsb)
+	var margin: MarginContainer = get_node("HUD/HudBar/Margin")
+	for c in margin.get_children():
+		margin.remove_child(c)
+		c.queue_free()
+	margin.add_theme_constant_override("margin_left", 14)
+	margin.add_theme_constant_override("margin_right", 12)
+	margin.add_theme_constant_override("margin_top", 6)
+	margin.add_theme_constant_override("margin_bottom", 8)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	margin.add_child(row)
+
+	# 层数 + 楼层进度点
+	var floor_box := VBoxContainer.new()
+	floor_box.add_theme_constant_override("separation", 2)
+	floor_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(floor_box)
+	var fl := _mk_label("第 1 / 6 层", 20, Color(1, 0.93, 0.78))
+	floor_box.add_child(fl)
+	hud_nodes.floor = fl
+	var dots := HBoxContainer.new()
+	dots.add_theme_constant_override("separation", 5)
+	floor_box.add_child(dots)
+	hud_nodes.dots = dots
+
+	row.add_child(VSeparator.new())
+
+	# 剩余怪物 + 本层进度
+	var rem_box := VBoxContainer.new()
+	rem_box.add_theme_constant_override("separation", 3)
+	rem_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	rem_box.custom_minimum_size = Vector2(150, 0)
+	row.add_child(rem_box)
+	var rem := _mk_label("剩余怪物：0", 18)
+	rem_box.add_child(rem)
+	hud_nodes.remain = rem
+	var fbar := ProgressBar.new()
+	fbar.custom_minimum_size = Vector2(150, 8)
+	fbar.show_percentage = false
+	fbar.max_value = 1
+	fbar.value = 0
+	var fbg := StyleBoxFlat.new()
+	fbg.bg_color = Color(0.2, 0.19, 0.22)
+	fbg.set_corner_radius_all(3)
+	var ffg := StyleBoxFlat.new()
+	ffg.bg_color = Color(0.55, 0.8, 0.45)
+	ffg.set_corner_radius_all(3)
+	fbar.add_theme_stylebox_override("background", fbg)
+	fbar.add_theme_stylebox_override("fill", ffg)
+	rem_box.add_child(fbar)
+	hud_nodes.floor_bar = fbar
+
+	row.add_child(VSeparator.new())
+
+	# 生命
+	var hp_box := VBoxContainer.new()
+	hp_box.add_theme_constant_override("separation", 3)
+	hp_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hp_box.custom_minimum_size = Vector2(190, 0)
+	row.add_child(hp_box)
+	var hp := _mk_label("生命：100 / 100", 18)
+	hp_box.add_child(hp)
+	hud_nodes.hp = hp
+	var hbar := ProgressBar.new()
+	hbar.custom_minimum_size = Vector2(190, 12)
+	hbar.show_percentage = false
+	hbar.max_value = 100
+	hbar.value = 100
+	var hbg := StyleBoxFlat.new()
+	hbg.bg_color = Color(0.2, 0.12, 0.12)
+	hbg.set_corner_radius_all(4)
+	hbg.border_color = Color(0.4, 0.3, 0.3)
+	hbg.set_border_width_all(1)
+	hbar.add_theme_stylebox_override("background", hbg)
+	hp_box.add_child(hbar)
+	hud_nodes.hp_bar = hbar
+	hud_nodes.hp_fill_normal = _hp_fill(Color(0.86, 0.27, 0.27))
+	hud_nodes.hp_fill_low = _hp_fill(Color(1.0, 0.55, 0.15))
+	hbar.add_theme_stylebox_override("fill", hud_nodes.hp_fill_normal)
+
+	row.add_child(VSeparator.new())
+
+	# 已选强化
+	var buff_box := HBoxContainer.new()
+	buff_box.add_theme_constant_override("separation", 6)
+	buff_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	buff_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(buff_box)
+	var bl := _mk_label("已选强化：", 16, Color(0.8, 0.78, 0.74))
+	buff_box.add_child(bl)
+	var chips := HBoxContainer.new()
+	chips.add_theme_constant_override("separation", 5)
+	buff_box.add_child(chips)
+	hud_nodes.chips = chips
+	var none := _mk_label("无", 16, Color(0.6, 0.58, 0.56))
+	buff_box.add_child(none)
+	hud_nodes.buff_none = none
+
+	# 静音开关
+	var mute := Button.new()
+	mute.custom_minimum_size = Vector2(104, 36)
+	mute.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	mute.focus_mode = Control.FOCUS_NONE
+	mute.add_theme_font_size_override("font_size", 15)
+	var msb := StyleBoxFlat.new()
+	msb.bg_color = Color(0.2, 0.19, 0.24)
+	msb.border_color = Color(0.5, 0.46, 0.4)
+	msb.set_border_width_all(1)
+	msb.set_corner_radius_all(6)
+	var msb_h := msb.duplicate()
+	msb_h.bg_color = Color(0.3, 0.28, 0.34)
+	mute.add_theme_stylebox_override("normal", msb)
+	mute.add_theme_stylebox_override("hover", msb_h)
+	mute.add_theme_stylebox_override("pressed", msb_h)
+	mute.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	mute.add_theme_color_override("font_color", Color(0.92, 0.9, 0.86))
+	mute.add_theme_color_override("font_hover_color", Color.WHITE)
+	mute.pressed.connect(_toggle_mute)
+	row.add_child(mute)
+	hud_nodes.mute = mute
+	_refresh_mute_button()
+
+	# 楼层进度点
+	for i in range(ConfigDB.floors.size()):
+		var d := Panel.new()
+		d.custom_minimum_size = Vector2(16, 8)
+		dots.add_child(d)
+	hud_floor = fl
+	hud_remain = rem
+	hud_hp = hp
+	hud_hp_bar = hbar
+
+func _hp_fill(c: Color) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = c
+	sb.set_corner_radius_all(4)
+	return sb
+
+func _refresh_mute_button() -> void:
+	if not hud_nodes.has("mute"):
+		return
+	var b: Button = hud_nodes.mute
+	b.text = "已静音 [M]" if Sfx.muted else "声音 开 [M]"
+
+func _toggle_mute() -> void:
+	Sfx.toggle_muted()
+	Sfx.play("mute_toggle")
+	_refresh_mute_button()
+
 func _update_hud() -> void:
-	if player.is_empty():
+	if hud_nodes.is_empty():
 		return
 	var total := ConfigDB.floors.size()
-	var boss_tag := "（Boss）" if ConfigDB.floors[floor_index].get("isBoss", false) else ""
-	hud_floor.text = "第 %d / %d 层%s" % [floor_index + 1, total, boss_tag]
-	hud_remain.text = "剩余怪物：%d" % remaining_monsters()
-	hud_hp.text = "生命：%d / %d" % [maxi(0, int(ceil(player.hp))), int(round(player.max_hp))]
-	hud_hp_bar.max_value = player.max_hp
-	hud_hp_bar.value = max(0.0, player.hp)
-	if picked_upgrades.is_empty():
-		hud_buffs.text = "已选强化：无"
-	else:
-		var names: PackedStringArray = []
-		for u in picked_upgrades:
-			names.append(str(u.name))
-		hud_buffs.text = "已选强化：" + "、".join(names)
+	var dots: HBoxContainer = hud_nodes.dots
+	for i in range(dots.get_child_count()):
+		var d: Panel = dots.get_child(i)
+		var sb := StyleBoxFlat.new()
+		sb.set_corner_radius_all(3)
+		var is_boss_floor: bool = bool(ConfigDB.floors[i].get("isBoss", false))
+		if player.is_empty() or state == State.TITLE:
+			sb.bg_color = Color(0.35, 0.33, 0.36)
+		elif i < floor_index or state == State.VICTORY:
+			sb.bg_color = Color(0.55, 0.8, 0.45)
+		elif i == floor_index:
+			sb.bg_color = Color(1, 0.85, 0.45)
+		else:
+			sb.bg_color = Color(0.3, 0.28, 0.32)
+		if is_boss_floor:
+			sb.border_color = Color(1, 0.35, 0.3)
+			sb.set_border_width_all(2)
+		d.add_theme_stylebox_override("panel", sb)
+	if player.is_empty() or state == State.TITLE:
+		hud_nodes.floor.text = "共 %d 层" % total
+		hud_nodes.remain.text = "剩余怪物：—"
+		hud_nodes.hp.text = "生命：—"
+		hud_nodes.hp_bar.value = 0
+		hud_nodes.floor_bar.value = 0
+		_update_buff_chips()
+		return
+	var f: Dictionary = ConfigDB.floors[floor_index]
+	var boss_tag := " · Boss" if f.get("isBoss", false) else ""
+	hud_nodes.floor.text = "第 %d / %d 层%s" % [floor_index + 1, total, boss_tag]
+	hud_nodes.floor.add_theme_color_override("font_color", Color(1, 0.6, 0.5) if f.get("isBoss", false) else Color(1, 0.93, 0.78))
+	var rem := remaining_monsters() + spawn_markers.size()
+	hud_nodes.remain.text = "剩余怪物：%d / %d" % [rem, total_this_floor]
+	hud_nodes.floor_bar.max_value = max(1, total_this_floor)
+	hud_nodes.floor_bar.value = max(0, total_this_floor - rem)
+	hud_nodes.hp.text = "生命：%d / %d" % [maxi(0, int(ceil(player.hp))), int(round(player.max_hp))]
+	hud_nodes.hp_bar.max_value = player.max_hp
+	hud_nodes.hp_bar.value = max(0.0, player.hp)
+	var low: bool = player.hp / player.max_hp <= float(ConfigDB.settings.get("lowHpRatio", 0.3))
+	hud_nodes.hp_bar.add_theme_stylebox_override("fill", hud_nodes.hp_fill_low if low else hud_nodes.hp_fill_normal)
+	hud_nodes.hp.add_theme_color_override("font_color", Color(1, 0.6, 0.35) if low else Color(0.95, 0.93, 0.9))
+	_update_buff_chips()
+
+func _update_buff_chips() -> void:
+	var sig := ""
+	for u in picked_upgrades:
+		sig += str(u.id) + ","
+	if sig == _buff_signature and hud_nodes.has("chips_built"):
+		return
+	_buff_signature = sig
+	hud_nodes.chips_built = true
+	var chips: HBoxContainer = hud_nodes.chips
+	for c in chips.get_children():
+		chips.remove_child(c)
+		c.queue_free()
+	hud_nodes.buff_none.visible = picked_upgrades.is_empty()
+	# 同名强化合并显示 ×N
+	var order: Array = []
+	var counts: Dictionary = {}
+	for u in picked_upgrades:
+		var id := str(u.id)
+		if not counts.has(id):
+			order.append(u)
+			counts[id] = 0
+		counts[id] = int(counts[id]) + 1
+	var shown := 0
+	for u in order:
+		if shown >= 5:
+			break
+		shown += 1
+		var chip := PanelContainer.new()
+		chip.add_theme_stylebox_override("panel", _chip_style(Color(0.2, 0.19, 0.25), Color(0.55, 0.5, 0.42)))
+		chip.mouse_filter = Control.MOUSE_FILTER_STOP
+		chip.tooltip_text = "%s：%s" % [str(u.name), str(u.desc)]
+		var hb := HBoxContainer.new()
+		hb.add_theme_constant_override("separation", 4)
+		hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		chip.add_child(hb)
+		if u.has("icon"):
+			var ic := TextureRect.new()
+			ic.texture = _tex(str(u.icon))
+			ic.custom_minimum_size = Vector2(22, 22)
+			ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			ic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			hb.add_child(ic)
+		var n := int(counts[str(u.id)])
+		var t := _mk_label(str(u.name) + (" ×%d" % n if n > 1 else ""), 14)
+		hb.add_child(t)
+		chips.add_child(chip)
+	if order.size() > shown:
+		chips.add_child(_mk_label("+%d" % (order.size() - shown), 14, Color(0.8, 0.78, 0.74)))
+
+# ---------------------------------------------------------------- 面板
+
+func _build_extra_box() -> void:
+	extra_box = VBoxContainer.new()
+	extra_box.add_theme_constant_override("separation", 8)
+	panel.add_child(extra_box)
+	panel.move_child(extra_box, body_label.get_index() + 1)
+	panel.custom_minimum_size = Vector2(560, 0)
+
+func _clear_extra() -> void:
+	if extra_box == null:
+		return
+	for c in extra_box.get_children():
+		extra_box.remove_child(c)
+		c.queue_free()
+	extra_box.visible = false
 
 func _hide_overlay() -> void:
 	overlay.visible = false
@@ -624,22 +1104,94 @@ func _hide_overlay() -> void:
 	for c in choices_box.get_children():
 		c.queue_free()
 
+func _panel_colors(title: Color) -> void:
+	title_label.add_theme_color_override("font_color", title)
+	body_label.add_theme_color_override("font_color", Color(0.22, 0.18, 0.16))
+	note_label.add_theme_color_override("font_color", Color(0.4, 0.35, 0.32))
+
+func _info_row(key: String, value: String) -> HBoxContainer:
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 14)
+	var k := _mk_label(key, 17, Color(0.2, 0.32, 0.5))
+	k.custom_minimum_size = Vector2(64, 0)
+	hb.add_child(k)
+	var v := _mk_label(value, 17, Color(0.2, 0.16, 0.14))
+	v.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hb.add_child(v)
+	return hb
+
+func _upgrade_icons_row(list: Array) -> HBoxContainer:
+	var hb := HBoxContainer.new()
+	hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	hb.add_theme_constant_override("separation", 6)
+	if list.is_empty():
+		hb.add_child(_mk_label("无", 16, Color(0.4, 0.35, 0.32)))
+		return hb
+	var order: Array = []
+	var counts: Dictionary = {}
+	for u in list:
+		var id := str(u.id)
+		if not counts.has(id):
+			order.append(u)
+			counts[id] = 0
+		counts[id] = int(counts[id]) + 1
+	for u in order:
+		var chip := PanelContainer.new()
+		chip.add_theme_stylebox_override("panel", _chip_style(Color(0.86, 0.86, 0.9), Color(0.6, 0.58, 0.62)))
+		chip.tooltip_text = "%s：%s" % [str(u.name), str(u.desc)]
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		chip.add_child(row)
+		if u.has("icon"):
+			var ic := TextureRect.new()
+			ic.texture = _tex(str(u.icon))
+			ic.custom_minimum_size = Vector2(26, 26)
+			ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			ic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			row.add_child(ic)
+		var n := int(counts[str(u.id)])
+		row.add_child(_mk_label(str(u.name) + (" ×%d" % n if n > 1 else ""), 15, Color(0.18, 0.14, 0.12)))
+		hb.add_child(chip)
+	return hb
+
 func _show_title() -> void:
 	state = State.TITLE
 	overlay.visible = true
-	title_label.add_theme_color_override("font_color", Color(0.16, 0.12, 0.1))
-	body_label.add_theme_color_override("font_color", Color(0.2, 0.16, 0.14))
-	note_label.add_theme_color_override("font_color", Color(0.35, 0.3, 0.28))
+	_panel_colors(Color(0.16, 0.12, 0.1))
 	title_label.text = "俯视角爬塔原型"
-	body_label.text = "共 %d 层。每层目标：活下来，并清除这一层的所有怪物。\n移动：WASD 或方向键。攻击：自动攻击最近的敌人。\n清完一层后选择一个强化，再进入下一层。" % ConfigDB.floors.size()
-	note_label.text = "Godot 4 · 网页可导出 · 配置在 data/"
+	title_label.add_theme_font_size_override("font_size", 38)
+	body_label.text = "目标：一层一层往上打，活下来并清除每一层的所有怪物，打完第 %d 层即通关。" % ConfigDB.floors.size()
+	body_label.add_theme_font_size_override("font_size", 16)
+	_clear_extra()
+	extra_box.visible = true
+	extra_box.add_child(HSeparator.new())
+	extra_box.add_child(_info_row("移动", "WASD 或方向键"))
+	extra_box.add_child(_info_row("攻击", "自动攻击索敌范围内最近的敌人"))
+	extra_box.add_child(_info_row("强化", "清完一层后三选一，点击选项卡或按数字键 1 / 2 / 3"))
+	extra_box.add_child(_info_row("声音", "点击开始后开启声音；按 M 或右上角按钮静音"))
+	# 楼层路线
+	var route := HBoxContainer.new()
+	route.alignment = BoxContainer.ALIGNMENT_CENTER
+	route.add_theme_constant_override("separation", 6)
+	for i in range(ConfigDB.floors.size()):
+		var f: Dictionary = ConfigDB.floors[i]
+		var chip := PanelContainer.new()
+		var boss: bool = bool(f.get("isBoss", false))
+		chip.add_theme_stylebox_override("panel", _chip_style(Color(0.95, 0.82, 0.8) if boss else Color(0.86, 0.86, 0.9), Color(0.75, 0.3, 0.25) if boss else Color(0.6, 0.58, 0.62)))
+		chip.add_child(_mk_label("%d%s" % [i + 1, " Boss" if boss else ""], 15, Color(0.18, 0.14, 0.12)))
+		route.add_child(chip)
+		if i < ConfigDB.floors.size() - 1:
+			route.add_child(_mk_label("›", 18, Color(0.4, 0.35, 0.32)))
+	extra_box.add_child(route)
+	note_label.text = "玩法验证用原型 · 数值和内容都在 data/ 配置表里"
+	note_label.add_theme_font_size_override("font_size", 13)
 	choices_box.visible = false
 	primary_btn.visible = true
 	primary_btn.text = "开始游戏"
 	_sync_panel_bg()
-	if primary_btn.pressed.is_connected(_on_primary_pressed):
-		pass
-	else:
+	if not primary_btn.pressed.is_connected(_on_primary_pressed):
 		primary_btn.pressed.connect(_on_primary_pressed)
 
 func _sb(path: String, margin: float, content: float, tint: Color = Color.WHITE) -> StyleBoxTexture:
@@ -672,24 +1224,20 @@ func _build_ui_styles() -> void:
 	primary_btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	primary_btn.add_theme_color_override("font_color", Color.WHITE)
 	primary_btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	primary_btn.add_theme_font_size_override("font_size", 22)
 	primary_btn.icon = null
+	primary_btn.focus_mode = Control.FOCUS_NONE
 	# 面板底
 	var panel_parent := overlay
 	if panel_parent.get_node_or_null("PanelBg") == null:
 		var bg := PanelContainer.new()
 		bg.name = "PanelBg"
 		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		bg.add_theme_stylebox_override("panel", _sb("res://assets/ui/panel_grey.png", 28.0, 30.0, Color(0.92, 0.92, 0.95)))
+		bg.add_theme_stylebox_override("panel", _sb("res://assets/ui/panel_grey.png", 28.0, 30.0, Color(0.94, 0.94, 0.96)))
 		panel_parent.add_child(bg)
 		panel_parent.move_child(bg, 0)
 		panel_bg = bg
-	# HUD 底色
-	var hud_bar: PanelContainer = get_node("HUD/HudBar")
-	var hsb := StyleBoxFlat.new()
-	hsb.bg_color = Color(0.08, 0.07, 0.09, 0.88)
-	hsb.border_color = Color(0.45, 0.4, 0.36)
-	hsb.border_width_bottom = 3
-	hud_bar.add_theme_stylebox_override("panel", hsb)
+	overlay.color = Color(0.04, 0.04, 0.06, 0.66)
 
 var panel_bg: PanelContainer
 
@@ -702,14 +1250,53 @@ func _sync_panel_bg() -> void:
 	panel_bg.position = panel.global_position - Vector2(34, 26)
 	panel_bg.size = panel.size + Vector2(68, 56)
 
+# 当前属性 → 选了这个强化之后的属性（只用于显示）
+func _upgrade_preview(u: Dictionary) -> String:
+	if player.is_empty():
+		return ""
+	var v: float = float(u.value)
+	match str(u.effect):
+		"attackDamageAdd":
+			return "攻击力 %s → %s" % [_num(player.attack_damage), _num(player.attack_damage + v)]
+		"attackDamageMul":
+			return "攻击力 %s → %s" % [_num(player.attack_damage), _num(player.attack_damage * (1.0 + v))]
+		"attackIntervalMul":
+			var ni: float = max(0.08, player.attack_interval * (1.0 + v))
+			return "每秒攻击 %s → %s 次" % [_num(1.0 / player.attack_interval), _num(1.0 / ni)]
+		"attackRangeAdd":
+			return "索敌范围 %s → %s" % [_num(player.attack_range), _num(player.attack_range + v)]
+		"moveSpeedMul":
+			return "移动速度 %s → %s" % [_num(player.move_speed), _num(player.move_speed * (1.0 + v))]
+		"maxHpAdd":
+			return "最大生命 %s → %s，生命 %s → %s" % [_num(player.max_hp), _num(player.max_hp + v), _num(player.hp), _num(min(player.max_hp + v, player.hp + v))]
+		"heal":
+			return "生命 %s → %s" % [_num(player.hp), _num(min(player.max_hp, player.hp + v))]
+	return ""
+
+func _num(x: float) -> String:
+	if absf(x - roundf(x)) < 0.05:
+		return str(int(roundf(x)))
+	return "%.1f" % x
+
 func _show_upgrade() -> void:
 	current_choices = pick_choices()
 	overlay.visible = true
-	title_label.text = "%s 已清除 · 选择一个强化" % str(ConfigDB.floors[floor_index].name)
-	title_label.add_theme_color_override("font_color", Color(0.16, 0.12, 0.1))
-	body_label.text = ""
-	note_label.text = "（层间强化目前是占位接口）点击选项卡，或按数字键 1 / 2 / 3 选择。"
-	note_label.add_theme_color_override("font_color", Color(0.35, 0.3, 0.28))
+	_panel_colors(Color(0.16, 0.12, 0.1))
+	title_label.text = "%s 已清除" % str(ConfigDB.floors[floor_index].name)
+	title_label.add_theme_font_size_override("font_size", 32)
+	var nxt: Dictionary = ConfigDB.floors[mini(floor_index + 1, ConfigDB.floors.size() - 1)]
+	body_label.text = "选择一个强化，然后进入%s" % str(nxt.name)
+	body_label.add_theme_font_size_override("font_size", 17)
+	_clear_extra()
+	extra_box.visible = true
+	var hb := HBoxContainer.new()
+	hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	hb.add_theme_constant_override("separation", 8)
+	hb.add_child(_mk_label("已选强化：", 15, Color(0.4, 0.35, 0.32)))
+	hb.add_child(_upgrade_icons_row(picked_upgrades))
+	extra_box.add_child(hb)
+	note_label.text = "点击选项卡，或按数字键 1 / 2 / 3 选择。（层间强化目前是占位内容）"
+	note_label.add_theme_font_size_override("font_size", 13)
 	primary_btn.visible = false
 	choices_box.visible = true
 	for c in choices_box.get_children():
@@ -717,7 +1304,8 @@ func _show_upgrade() -> void:
 	for i in range(current_choices.size()):
 		var u: Dictionary = current_choices[i]
 		var btn := Button.new()
-		btn.custom_minimum_size = Vector2(560, 84)
+		btn.custom_minimum_size = Vector2(600, 92)
+		btn.focus_mode = Control.FOCUS_NONE
 		btn.add_theme_stylebox_override("normal", _card_normal)
 		btn.add_theme_stylebox_override("hover", _card_hover)
 		btn.add_theme_stylebox_override("pressed", _card_pressed)
@@ -731,22 +1319,25 @@ func _show_upgrade() -> void:
 		row.offset_left = 22
 		row.offset_right = -22
 		row.offset_bottom = -8
-		row.add_theme_constant_override("separation", 18)
+		row.add_theme_constant_override("separation", 16)
 		btn.add_child(row)
 
-		var key := Label.new()
-		key.text = str(i + 1)
-		key.custom_minimum_size = Vector2(40, 0)
+		var key_panel := PanelContainer.new()
+		key_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		key_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		key_panel.custom_minimum_size = Vector2(40, 40)
+		var ksb := StyleBoxFlat.new()
+		ksb.bg_color = Color(0.25, 0.22, 0.28)
+		ksb.set_corner_radius_all(6)
+		key_panel.add_theme_stylebox_override("panel", ksb)
+		var key := _mk_label(str(i + 1), 24, Color.WHITE)
 		key.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		key.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		key.add_theme_font_size_override("font_size", 28)
-		key.add_theme_color_override("font_color", Color(0.2, 0.16, 0.14))
-		key.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.add_child(key)
+		key_panel.add_child(key)
+		row.add_child(key_panel)
 
 		var icon := TextureRect.new()
 		if u.has("icon"):
-			icon.texture = load(str(u.icon))
+			icon.texture = _tex(str(u.icon))
 		icon.custom_minimum_size = Vector2(56, 56)
 		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
@@ -761,37 +1352,88 @@ func _show_upgrade() -> void:
 		texts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		texts.add_theme_constant_override("separation", 2)
 		row.add_child(texts)
-		var nm := Label.new()
-		nm.text = str(u.name)
-		nm.add_theme_font_size_override("font_size", 24)
-		nm.add_theme_color_override("font_color", Color(0.15, 0.1, 0.08))
-		nm.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		texts.add_child(nm)
-		var ds := Label.new()
-		ds.text = str(u.desc)
-		ds.add_theme_font_size_override("font_size", 17)
-		ds.add_theme_color_override("font_color", Color(0.32, 0.26, 0.22))
-		ds.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		texts.add_child(ds)
+		var name_row := HBoxContainer.new()
+		name_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		name_row.add_theme_constant_override("separation", 10)
+		texts.add_child(name_row)
+		var nm := _mk_label(str(u.name), 24, Color(0.15, 0.1, 0.08))
+		name_row.add_child(nm)
+		if u.has("category"):
+			var cat := PanelContainer.new()
+			cat.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			cat.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			cat.add_theme_stylebox_override("panel", _chip_style(Color(0.3, 0.42, 0.6), Color(0.25, 0.35, 0.52)))
+			cat.add_child(_mk_label(str(u.category), 13, Color.WHITE))
+			name_row.add_child(cat)
+		var owned := 0
+		for pu in picked_upgrades:
+			if str(pu.id) == str(u.id):
+				owned += 1
+		if owned > 0:
+			name_row.add_child(_mk_label("已选 ×%d" % owned, 14, Color(0.55, 0.4, 0.2)))
+		texts.add_child(_mk_label(str(u.desc), 17, Color(0.3, 0.25, 0.21)))
+
+		var prev := _upgrade_preview(u)
+		if prev != "":
+			var pv := _mk_label(prev, 16, Color(0.12, 0.42, 0.2))
+			pv.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			pv.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+			row.add_child(pv)
 
 		choices_box.add_child(btn)
 	_sync_panel_bg()
 
+func _fmt_time(t: float) -> String:
+	var s := int(t)
+	return "%d 分 %02d 秒" % [s / 60, s % 60] if s >= 60 else "%d 秒" % s
+
 func _show_end(win: bool) -> void:
 	overlay.visible = true
-	_sync_panel_bg()
+	_panel_colors(Color(0.55, 0.38, 0.08) if win else Color(0.6, 0.15, 0.12))
 	title_label.text = "通关！" if win else "本局失败"
+	title_label.add_theme_font_size_override("font_size", 40)
 	body_label.text = ("你打上了第 %d 层，完成了爬塔。" % ConfigDB.floors.size()) if win else ("你倒在了%s。" % str(ConfigDB.floors[floor_index].name))
-	var names: PackedStringArray = []
-	for u in picked_upgrades:
-		names.append(str(u.name))
-	note_label.text = "本局选择的强化：" + ("、".join(names) if names.size() else "无")
+	body_label.add_theme_font_size_override("font_size", 17)
+	_clear_extra()
+	extra_box.visible = true
+	extra_box.add_child(HSeparator.new())
+	var stats := HBoxContainer.new()
+	stats.alignment = BoxContainer.ALIGNMENT_CENTER
+	stats.add_theme_constant_override("separation", 28)
+	var reached := ConfigDB.floors.size() if win else floor_index + 1
+	stats.add_child(_mk_label("到达：第 %d / %d 层" % [reached, ConfigDB.floors.size()], 16, Color(0.22, 0.18, 0.16)))
+	stats.add_child(_mk_label("击败：%d" % kills, 16, Color(0.22, 0.18, 0.16)))
+	stats.add_child(_mk_label("用时：%s" % _fmt_time(run_time), 16, Color(0.22, 0.18, 0.16)))
+	if win:
+		stats.add_child(_mk_label("剩余生命：%d" % maxi(0, int(ceil(player.hp))), 16, Color(0.22, 0.18, 0.16)))
+	extra_box.add_child(stats)
+	var hb := HBoxContainer.new()
+	hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	hb.add_theme_constant_override("separation", 8)
+	hb.add_child(_mk_label("本局强化：", 15, Color(0.4, 0.35, 0.32)))
+	hb.add_child(_upgrade_icons_row(picked_upgrades))
+	extra_box.add_child(hb)
+	note_label.text = "按 重新开始 或 Enter 再来一局"
+	note_label.add_theme_font_size_override("font_size", 13)
 	choices_box.visible = false
 	primary_btn.visible = true
 	primary_btn.text = "重新开始"
+	_sync_panel_bg()
 
 func _on_primary_pressed() -> void:
 	start_run()
+
+# 截图验证用：-- --goto-floor=3 直接跳到指定层（只影响带该参数启动的情况）
+func _check_debug_args() -> void:
+	if _debug_checked:
+		return
+	_debug_checked = true
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--goto-floor="):
+			var n := int(arg.get_slice("=", 1))
+			if player.is_empty():
+				start_run()
+			start_floor(clampi(n - 1, 0, ConfigDB.floors.size() - 1))
 
 func get_debug_state() -> Dictionary:
 	var state_name := "UNKNOWN"
@@ -870,3 +1512,15 @@ func save_preview_png(path: String) -> void:
 	var img: Image = get_viewport().get_texture().get_image()
 	img.save_png(path)
 	print("saved preview: ", path)
+
+func _shot_title() -> void:
+	await get_tree().create_timer(0.8).timeout
+	await _maybe_shot("00_title")
+
+func _debug_hurt() -> void:
+	# 截图验证用：跳到 Boss 层并把生命降到低血量，观察低血量提示
+	await get_tree().create_timer(0.6).timeout
+	if player.is_empty():
+		start_run()
+	start_floor(2)
+	player.hp = player.max_hp * 0.25

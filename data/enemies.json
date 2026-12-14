@@ -8,7 +8,9 @@
     "contactInterval": 0.8,
     "sprite": "res://assets/tiny/tile_0108.png",
     "spriteScale": 3,
-    "tint": "#ffffff"
+    "tint": "#ffffff",
+    "markerColor": "#ff7340",
+    "label": "普通怪"
   },
   "runner": {
     "name": "快速怪",
@@ -19,7 +21,9 @@
     "contactInterval": 0.7,
     "sprite": "res://assets/tiny/tile_0121.png",
     "spriteScale": 3,
-    "tint": "#ffffff"
+    "tint": "#ffffff",
+    "markerColor": "#ffd93b",
+    "label": "快速怪"
   },
   "tank": {
     "name": "重甲怪",
@@ -30,6 +34,8 @@
     "contactInterval": 1,
     "sprite": "res://assets/tiny/tile_0111.png",
     "spriteScale": 4,
-    "tint": "#ffffff"
+    "tint": "#ffffff",
+    "markerColor": "#c066ff",
+    "label": "重甲怪"
   }
 }

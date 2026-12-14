@@ -10,7 +10,11 @@
         "type": "grunt",
         "count": 5
       }
-    ]
+    ],
+    "hint": "只有普通怪，先熟悉移动和自动攻击。",
+    "floorTint": "#ffffff",
+    "wallTint": "#ffffff",
+    "overlayTint": "#000000"
   },
   {
     "name": "第 2 层",
@@ -27,7 +31,11 @@
         "type": "runner",
         "count": 3
       }
-    ]
+    ],
+    "hint": "快速怪出现了：黄色标记，移动更快。",
+    "floorTint": "#d9f2d0",
+    "wallTint": "#ffffff",
+    "overlayTint": "#000000"
   },
   {
     "name": "第 3 层 · Boss",
@@ -40,7 +48,11 @@
         "type": "grunt",
         "count": 4
       }
-    ]
+    ],
+    "hint": "Boss 层：塔守卫会出现，留意红色预警圈。",
+    "floorTint": "#e2c8c8",
+    "wallTint": "#ffb0b0",
+    "overlayTint": "#2a0000"
   },
   {
     "name": "第 4 层",
@@ -61,7 +73,11 @@
         "type": "tank",
         "count": 1
       }
-    ]
+    ],
+    "hint": "重甲怪出现了：紫色标记，血量更高。",
+    "floorTint": "#cfe0ff",
+    "wallTint": "#d6e2ff",
+    "overlayTint": "#000814"
   },
   {
     "name": "第 5 层",
@@ -82,7 +98,11 @@
         "type": "tank",
         "count": 2
       }
-    ]
+    ],
+    "hint": "敌人更多，怪物的生命和伤害也更高。",
+    "floorTint": "#e3d2ff",
+    "wallTint": "#e0d0ff",
+    "overlayTint": "#0c0018"
   },
   {
     "name": "第 6 层 · 塔顶",
@@ -103,6 +123,10 @@
         "type": "tank",
         "count": 3
       }
-    ]
+    ],
+    "hint": "最后一层：清完这里就通关。",
+    "floorTint": "#ffe2b8",
+    "wallTint": "#ffe0b0",
+    "overlayTint": "#1a0c00"
   }
 ]

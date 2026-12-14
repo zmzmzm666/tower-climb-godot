@@ -1,0 +1,97 @@
+{
+  "masterVolumeDb": -6,
+  "startMuted": false,
+  "sounds": {
+    "attack": {
+      "file": "res://assets/audio/attack.wav",
+      "volumeDb": -17,
+      "minInterval": 0.07,
+      "pitchVariation": 0.06
+    },
+    "hit": {
+      "file": "res://assets/audio/hit.wav",
+      "volumeDb": -15,
+      "minInterval": 0.05,
+      "pitchVariation": 0.08
+    },
+    "enemy_death": {
+      "file": "res://assets/audio/enemy_death.wav",
+      "volumeDb": -11,
+      "minInterval": 0.06,
+      "pitchVariation": 0.06
+    },
+    "boss_death": {
+      "file": "res://assets/audio/boss_death.wav",
+      "volumeDb": -6,
+      "minInterval": 0,
+      "pitchVariation": 0
+    },
+    "player_hurt": {
+      "file": "res://assets/audio/player_hurt.wav",
+      "volumeDb": -7,
+      "minInterval": 0.1,
+      "pitchVariation": 0.03
+    },
+    "floor_start": {
+      "file": "res://assets/audio/floor_start.wav",
+      "volumeDb": -14,
+      "minInterval": 0,
+      "pitchVariation": 0
+    },
+    "floor_clear": {
+      "file": "res://assets/audio/floor_clear.wav",
+      "volumeDb": -9,
+      "minInterval": 0,
+      "pitchVariation": 0
+    },
+    "upgrade_pick": {
+      "file": "res://assets/audio/upgrade_pick.wav",
+      "volumeDb": -9,
+      "minInterval": 0,
+      "pitchVariation": 0
+    },
+    "boss_appear": {
+      "file": "res://assets/audio/boss_appear.wav",
+      "volumeDb": -8,
+      "minInterval": 0,
+      "pitchVariation": 0
+    },
+    "boss_slam": {
+      "file": "res://assets/audio/boss_slam.wav",
+      "volumeDb": -7,
+      "minInterval": 0,
+      "pitchVariation": 0.04
+    },
+    "boss_telegraph": {
+      "file": "res://assets/audio/boss_appear.wav",
+      "volumeDb": -16,
+      "minInterval": 0.3,
+      "pitchVariation": 0,
+      "pitch": 1.5
+    },
+    "gameover": {
+      "file": "res://assets/audio/gameover.wav",
+      "volumeDb": -8,
+      "minInterval": 0,
+      "pitchVariation": 0
+    },
+    "victory": {
+      "file": "res://assets/audio/victory.wav",
+      "volumeDb": -8,
+      "minInterval": 0,
+      "pitchVariation": 0
+    },
+    "ui_click": {
+      "file": "res://assets/audio/upgrade_pick.wav",
+      "volumeDb": -12,
+      "minInterval": 0,
+      "pitchVariation": 0
+    },
+    "mute_toggle": {
+      "file": "res://assets/audio/mute_toggle.wav",
+      "volumeDb": -12,
+      "minInterval": 0,
+      "pitchVariation": 0
+    }
+  }
+}

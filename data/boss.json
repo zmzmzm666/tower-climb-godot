@@ -11,6 +11,8 @@
     "cooldown": 3.5,
     "telegraphTime": 1,
     "radius": 150,
-    "damage": 25
-  }
+    "damage": 25,
+    "warningText": "震击"
+  },
+  "markerColor": "#f23333"
 }

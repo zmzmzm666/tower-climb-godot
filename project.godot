@@ -11,6 +11,7 @@ config/icon="res://assets/characters/player.png"
 
 [autoload]
 ConfigDB="*res://scripts/core/config_db.gd"
+Sfx="*res://scripts/core/sfx.gd"
 
 [display]
 window/size/viewport_width=960
