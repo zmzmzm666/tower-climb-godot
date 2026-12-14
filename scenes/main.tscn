@@ -79,7 +79,7 @@ grow_vertical = 2
 
 [node name="Panel" type="VBoxContainer" parent="HUD/Overlay/Center"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(520, 0)
+custom_minimum_size = Vector2(640, 0)
 layout_mode = 2
 theme_override_constants/separation = 12
 
@@ -119,6 +119,6 @@ custom_minimum_size = Vector2(200, 48)
 layout_mode = 2
 size_flags_horizontal = 4
 theme_override_font_sizes/font_size = 18
-text = "开始游戏"
+text = "开始爬塔"
 icon = ExtResource("2_btn")
 expand_icon = true

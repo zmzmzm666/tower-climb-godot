@@ -1,9 +1,9 @@
 extends Node2D
 ## 俯视角爬塔：玩法对齐 HTML 白模。配置来自 ConfigDB（data/*.json）。
 
-enum State { TITLE, PLAYING, UPGRADE, GAMEOVER, VICTORY }
+enum State { HOME, DECK, PLAYING, UPGRADE, GAMEOVER, VICTORY }
 
-var state: State = State.TITLE
+var state: State = State.HOME
 var arena_size := Vector2(960, 600)
 
 var player: Dictionary = {}
@@ -21,6 +21,12 @@ var autoplay: bool = false
 var autoplay_timer: float = 0.0
 var screenshot_stage: String = ""
 var preview_god: bool = false  # 仅截图验证用：-- --autoplay --preview-god，玩家不受伤
+var secondary_btn: Button
+var button_row: HBoxContainer
+var saved_optional_ids: Array = []
+var deck_draft_ids: Array = []
+var run_deck: Array = []
+const DECK_SAVE_PATH := "user://deck_selection.json"
 
 var canvas_size := Vector2(960, 600)
 var hud_height: float = 66.0
@@ -104,7 +110,8 @@ func _ready() -> void:
 		# 网页端可通过 query 开启
 		pass
 	randomize()
-	_show_title()
+	_load_deck_selection()
+	_show_home()
 	if autoplay:
 		await get_tree().create_timer(0.4).timeout
 		start_run()
@@ -128,7 +135,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			choose_upgrade(k - KEY_1)
 		elif k == KEY_M:
 			_toggle_mute()
-		elif (k == KEY_ENTER or k == KEY_SPACE or k == KEY_KP_ENTER) and (state == State.TITLE or state == State.GAMEOVER or state == State.VICTORY):
+		elif (k == KEY_ENTER or k == KEY_SPACE or k == KEY_KP_ENTER) and (state == State.HOME or state == State.DECK or state == State.GAMEOVER or state == State.VICTORY):
 			_on_primary_pressed()
 
 func _draw() -> void:
@@ -445,6 +452,7 @@ func _tex(path: String) -> Texture2D:
 func start_run() -> void:
 	player = _new_player()
 	picked_upgrades.clear()
+	run_deck = _build_run_deck()
 	floor_index = 0
 	run_time = 0.0
 	kills = 0
@@ -765,8 +773,79 @@ func _on_player_dead() -> void:
 	if autoplay:
 		call_deferred("_maybe_shot", "04_gameover")
 
+func _upgrade_by_id(id: String) -> Dictionary:
+	for u in ConfigDB.upgrades:
+		if str(u.get("id", "")) == id:
+			return u
+	return {}
+
+func _sanitize_optional_ids(ids: Array) -> Array:
+	var pool: Array = []
+	for raw in ConfigDB.deck.get("optionalPoolIds", []):
+		pool.append(str(raw))
+	var allow_dup := bool(ConfigDB.deck.get("allowDuplicateOptional", false))
+	var cap := int(ConfigDB.deck.get("optionalSlotCount", 3))
+	var out: Array = []
+	for raw in ids:
+		var id := str(raw)
+		if not pool.has(id):
+			continue
+		if not allow_dup and out.has(id):
+			continue
+		if out.size() >= cap:
+			break
+		out.append(id)
+	return out
+
+func _load_deck_selection() -> void:
+	saved_optional_ids = _sanitize_optional_ids(ConfigDB.deck.get("defaultOptionalIds", []))
+	if not FileAccess.file_exists(DECK_SAVE_PATH):
+		return
+	var f := FileAccess.open(DECK_SAVE_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var data = JSON.parse_string(f.get_as_text())
+	if data is Dictionary and data.get("optionalIds") is Array:
+		saved_optional_ids = _sanitize_optional_ids(data.optionalIds)
+
+func _save_deck_selection() -> void:
+	var f := FileAccess.open(DECK_SAVE_PATH, FileAccess.WRITE)
+	if f == null:
+		push_error("无法保存配卡: %s" % DECK_SAVE_PATH)
+		return
+	f.store_string(JSON.stringify({"optionalIds": saved_optional_ids}, "\t"))
+
+func _build_run_deck() -> Array:
+	var out: Array = []
+	for raw in ConfigDB.deck.get("baseUpgradeIds", []):
+		var u := _upgrade_by_id(str(raw))
+		if not u.is_empty():
+			out.append(u)
+	for raw in saved_optional_ids:
+		var u := _upgrade_by_id(str(raw))
+		if not u.is_empty():
+			out.append(u)
+	return out
+
+func _deck_summary() -> String:
+	var base_n := 0
+	for raw in ConfigDB.deck.get("baseUpgradeIds", []):
+		if not _upgrade_by_id(str(raw)).is_empty():
+			base_n += 1
+	var names: Array = []
+	for raw in saved_optional_ids:
+		var u := _upgrade_by_id(str(raw))
+		names.append(str(u.get("name", raw)) if not u.is_empty() else str(raw))
+	var opt_text := "、".join(names) if not names.is_empty() else "无"
+	return "基础 %d 张，自选 %d 张：%s" % [base_n, saved_optional_ids.size(), opt_text]
+
 func pick_choices() -> Array:
-	var pool: Array = ConfigDB.upgrades.duplicate()
+	if run_deck.is_empty():
+		run_deck = _build_run_deck()
+	var pool: Array = run_deck.duplicate()
+	if pool.is_empty():
+		push_warning("本局牌组为空，层间三选一没有可选项")
+		return []
 	pool.shuffle()
 	var n: int = mini(int(ConfigDB.settings.get("upgradeChoices", 3)), pool.size())
 	return pool.slice(0, n)
@@ -993,7 +1072,7 @@ func _update_hud() -> void:
 		var sb := StyleBoxFlat.new()
 		sb.set_corner_radius_all(3)
 		var is_boss_floor: bool = bool(ConfigDB.floors[i].get("isBoss", false))
-		if player.is_empty() or state == State.TITLE:
+		if player.is_empty() or state == State.HOME or state == State.DECK:
 			sb.bg_color = Color(0.35, 0.33, 0.36)
 		elif i < floor_index or state == State.VICTORY:
 			sb.bg_color = Color(0.55, 0.8, 0.45)
@@ -1005,7 +1084,7 @@ func _update_hud() -> void:
 			sb.border_color = Color(1, 0.35, 0.3)
 			sb.set_border_width_all(2)
 		d.add_theme_stylebox_override("panel", sb)
-	if player.is_empty() or state == State.TITLE:
+	if player.is_empty() or state == State.HOME or state == State.DECK:
 		hud_nodes.floor.text = "共 %d 层" % total
 		hud_nodes.remain.text = "剩余怪物：—"
 		hud_nodes.hp.text = "生命：—"
@@ -1087,7 +1166,14 @@ func _build_extra_box() -> void:
 	extra_box.add_theme_constant_override("separation", 8)
 	panel.add_child(extra_box)
 	panel.move_child(extra_box, body_label.get_index() + 1)
-	panel.custom_minimum_size = Vector2(560, 0)
+	panel.custom_minimum_size = Vector2(640, 0)
+	body_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	body_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	note_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	extra_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 func _clear_extra() -> void:
 	if extra_box == null:
@@ -1113,7 +1199,7 @@ func _info_row(key: String, value: String) -> HBoxContainer:
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 14)
 	var k := _mk_label(key, 17, Color(0.2, 0.32, 0.5))
-	k.custom_minimum_size = Vector2(64, 0)
+	k.custom_minimum_size = Vector2(96, 0)
 	hb.add_child(k)
 	var v := _mk_label(value, 17, Color(0.2, 0.16, 0.14))
 	v.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1121,10 +1207,12 @@ func _info_row(key: String, value: String) -> HBoxContainer:
 	hb.add_child(v)
 	return hb
 
-func _upgrade_icons_row(list: Array) -> HBoxContainer:
-	var hb := HBoxContainer.new()
-	hb.alignment = BoxContainer.ALIGNMENT_CENTER
-	hb.add_theme_constant_override("separation", 6)
+func _upgrade_icons_row(list: Array) -> HFlowContainer:
+	var hb := HFlowContainer.new()
+	hb.alignment = FlowContainer.ALIGNMENT_CENTER
+	hb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hb.add_theme_constant_override("h_separation", 6)
+	hb.add_theme_constant_override("v_separation", 6)
 	if list.is_empty():
 		hb.add_child(_mk_label("无", 16, Color(0.4, 0.35, 0.32)))
 		return hb
@@ -1156,25 +1244,90 @@ func _upgrade_icons_row(list: Array) -> HBoxContainer:
 		hb.add_child(chip)
 	return hb
 
-func _show_title() -> void:
-	state = State.TITLE
+func _build_button_row() -> void:
+	button_row = HBoxContainer.new()
+	button_row.name = "ButtonRow"
+	button_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	button_row.add_theme_constant_override("separation", 18)
+	button_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var idx := primary_btn.get_index()
+	var parent := primary_btn.get_parent()
+	parent.remove_child(primary_btn)
+	secondary_btn = Button.new()
+	secondary_btn.name = "SecondaryBtn"
+	secondary_btn.custom_minimum_size = Vector2(200, 56)
+	secondary_btn.focus_mode = Control.FOCUS_NONE
+	secondary_btn.add_theme_stylebox_override("normal", _sb("res://assets/ui/btn_grey_depth.png", 28.0, 28.0))
+	secondary_btn.add_theme_stylebox_override("hover", _sb("res://assets/ui/btn_yellow.png", 28.0, 28.0))
+	secondary_btn.add_theme_stylebox_override("pressed", _sb("res://assets/ui/btn_yellow.png", 28.0, 28.0, Color(0.9, 0.9, 0.9)))
+	secondary_btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	secondary_btn.add_theme_color_override("font_color", Color(0.16, 0.12, 0.1))
+	secondary_btn.add_theme_color_override("font_hover_color", Color(0.16, 0.12, 0.1))
+	secondary_btn.add_theme_color_override("font_pressed_color", Color(0.16, 0.12, 0.1))
+	secondary_btn.add_theme_font_size_override("font_size", 22)
+	secondary_btn.pressed.connect(_on_secondary_pressed)
+	button_row.add_child(primary_btn)
+	button_row.add_child(secondary_btn)
+	parent.add_child(button_row)
+	parent.move_child(button_row, idx)
+
+func _set_buttons(primary_text: String, secondary_text: String = "") -> void:
+	primary_btn.text = primary_text
+	primary_btn.visible = primary_text != ""
+	secondary_btn.text = secondary_text
+	secondary_btn.visible = secondary_text != ""
+	button_row.visible = primary_btn.visible or secondary_btn.visible
+
+func _section_label(text: String) -> Label:
+	var l := _mk_label(text, 16, Color(0.2, 0.32, 0.5))
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return l
+
+func _flat_choice_style(bg: Color, border: Color) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(8)
+	sb.content_margin_left = 14
+	sb.content_margin_right = 14
+	sb.content_margin_top = 8
+	sb.content_margin_bottom = 8
+	return sb
+
+func _leave_combat_view() -> void:
+	player = {}
+	enemies.clear()
+	projectiles.clear()
+	effects.clear()
+	spawn_markers.clear()
+	banner = {}
+	picked_upgrades.clear()
+	current_choices.clear()
+	_buff_signature = ""
+	floor_index = 0
+
+func _show_home() -> void:
+	state = State.HOME
+	_leave_combat_view()
 	overlay.visible = true
 	_panel_colors(Color(0.16, 0.12, 0.1))
 	title_label.text = "俯视角爬塔原型"
 	title_label.add_theme_font_size_override("font_size", 38)
-	body_label.text = "目标：一层一层往上打，活下来并清除每一层的所有怪物，打完第 %d 层即通关。" % ConfigDB.floors.size()
+	body_label.text = "一层一层往上打，活下来并清完每一层的怪物。开局前可先配好本局牌组。"
 	body_label.add_theme_font_size_override("font_size", 16)
 	_clear_extra()
 	extra_box.visible = true
 	extra_box.add_child(HSeparator.new())
-	extra_box.add_child(_info_row("移动", "WASD 或方向键"))
-	extra_box.add_child(_info_row("攻击", "自动攻击索敌范围内最近的敌人"))
-	extra_box.add_child(_info_row("强化", "清完一层后三选一，点击选项卡或按数字键 1 / 2 / 3"))
-	extra_box.add_child(_info_row("声音", "点击开始后开启声音；按 M 或右上角按钮静音"))
-	# 楼层路线
+	extra_box.add_child(_info_row("目标", "打完第 %d 层即通关（暂定）" % ConfigDB.floors.size()))
+	extra_box.add_child(_info_row("操作", "WASD 移动 · 自动攻击 · 清层后三选一"))
+	extra_box.add_child(_info_row("声音", "点开始后出声 · 按 M 或右上角静音"))
+	extra_box.add_child(_info_row("本局牌组", _deck_summary()))
 	var route := HBoxContainer.new()
 	route.alignment = BoxContainer.ALIGNMENT_CENTER
 	route.add_theme_constant_override("separation", 6)
+	route.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for i in range(ConfigDB.floors.size()):
 		var f: Dictionary = ConfigDB.floors[i]
 		var chip := PanelContainer.new()
@@ -1185,14 +1338,144 @@ func _show_title() -> void:
 		if i < ConfigDB.floors.size() - 1:
 			route.add_child(_mk_label("›", 18, Color(0.4, 0.35, 0.32)))
 	extra_box.add_child(route)
-	note_label.text = "玩法验证用原型 · 数值和内容都在 data/ 配置表里"
+	note_label.text = "玩法验证用原型 · 数值和配卡比例标为暂定，见 data/"
 	note_label.add_theme_font_size_override("font_size", 13)
 	choices_box.visible = false
-	primary_btn.visible = true
-	primary_btn.text = "开始游戏"
+	_set_buttons("开始爬塔", "局外配卡")
 	_sync_panel_bg()
 	if not primary_btn.pressed.is_connected(_on_primary_pressed):
 		primary_btn.pressed.connect(_on_primary_pressed)
+
+func _deck_base_chip(u: Dictionary) -> PanelContainer:
+	var chip := PanelContainer.new()
+	chip.add_theme_stylebox_override("panel", _chip_style(Color(0.86, 0.86, 0.9), Color(0.55, 0.52, 0.48)))
+	chip.tooltip_text = str(u.get("desc", ""))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	chip.add_child(row)
+	if u.has("icon"):
+		var ic := TextureRect.new()
+		ic.texture = _tex(str(u.icon))
+		ic.custom_minimum_size = Vector2(22, 22)
+		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(ic)
+	row.add_child(_mk_label(str(u.get("name", "")), 15, Color(0.18, 0.14, 0.12)))
+	return chip
+
+func _pool_row(u: Dictionary, selected: bool) -> Button:
+	var btn := Button.new()
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	btn.clip_text = false
+	btn.custom_minimum_size = Vector2(0, 44)
+	var mark := "✓ " if selected else ""
+	btn.text = "%s%s · %s" % [mark, str(u.get("name", "")), str(u.get("desc", ""))]
+	var bg := Color(0.86, 0.93, 0.82) if selected else Color(0.9, 0.9, 0.92)
+	var border := Color(0.25, 0.55, 0.3) if selected else Color(0.55, 0.52, 0.5)
+	var hover := Color(0.95, 0.9, 0.72)
+	btn.add_theme_stylebox_override("normal", _flat_choice_style(bg, border))
+	btn.add_theme_stylebox_override("hover", _flat_choice_style(hover, border))
+	btn.add_theme_stylebox_override("pressed", _flat_choice_style(hover.darkened(0.05), border))
+	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	btn.add_theme_color_override("font_color", Color(0.15, 0.12, 0.1))
+	btn.add_theme_color_override("font_hover_color", Color(0.15, 0.12, 0.1))
+	btn.add_theme_color_override("font_pressed_color", Color(0.15, 0.12, 0.1))
+	btn.add_theme_font_size_override("font_size", 18)
+	return btn
+
+func _rebuild_deck_editor() -> void:
+	_clear_extra()
+	extra_box.visible = true
+	var cap := int(ConfigDB.deck.get("optionalSlotCount", 3))
+	extra_box.add_child(_section_label("固定基础牌"))
+	var base_row := HBoxContainer.new()
+	base_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	base_row.add_theme_constant_override("separation", 6)
+	base_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for raw in ConfigDB.deck.get("baseUpgradeIds", []):
+		var u := _upgrade_by_id(str(raw))
+		if u.is_empty():
+			continue
+		base_row.add_child(_deck_base_chip(u))
+	extra_box.add_child(base_row)
+	extra_box.add_child(_section_label("自选牌 %d / %d" % [deck_draft_ids.size(), cap]))
+	var hint := _mk_label("点击加入或取消，已选显示 ✓", 14, Color(0.4, 0.35, 0.32))
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	extra_box.add_child(hint)
+	for raw in ConfigDB.deck.get("optionalPoolIds", []):
+		var uid := str(raw)
+		var u := _upgrade_by_id(uid)
+		if u.is_empty():
+			continue
+		var selected := deck_draft_ids.has(uid)
+		var btn := _pool_row(u, selected)
+		var picked_id := uid
+		btn.pressed.connect(func(): _toggle_optional(picked_id))
+		extra_box.add_child(btn)
+
+func _toggle_optional(id: String) -> void:
+	if state != State.DECK:
+		return
+	var pool: Array = []
+	for raw in ConfigDB.deck.get("optionalPoolIds", []):
+		pool.append(str(raw))
+	if not pool.has(id):
+		return
+	var cap := int(ConfigDB.deck.get("optionalSlotCount", 3))
+	var allow_dup := bool(ConfigDB.deck.get("allowDuplicateOptional", false))
+	if deck_draft_ids.has(id):
+		deck_draft_ids.erase(id)
+	else:
+		if deck_draft_ids.size() >= cap:
+			return
+		if not allow_dup and deck_draft_ids.has(id):
+			return
+		deck_draft_ids.append(id)
+	Sfx.play("ui_click")
+	_rebuild_deck_editor()
+	_sync_panel_bg()
+
+func _show_deck() -> void:
+	state = State.DECK
+	deck_draft_ids = saved_optional_ids.duplicate()
+	overlay.visible = true
+	_panel_colors(Color(0.16, 0.12, 0.1))
+	title_label.text = "局外配卡"
+	title_label.add_theme_font_size_override("font_size", 36)
+	var cap := int(ConfigDB.deck.get("optionalSlotCount", 3))
+	body_label.text = "固定基础牌始终带入本局；再从池里选最多 %d 张自选牌。层间三选一从本局牌组出现。（暂定）" % cap
+	body_label.add_theme_font_size_override("font_size", 16)
+	_rebuild_deck_editor()
+	note_label.text = "不做完整局外解锁。自选比例与池内容均为暂定，可改 data/deck.json。"
+	note_label.add_theme_font_size_override("font_size", 13)
+	choices_box.visible = false
+	_set_buttons("确认返回", "恢复默认")
+	_sync_panel_bg()
+
+func _confirm_deck() -> void:
+	saved_optional_ids = _sanitize_optional_ids(deck_draft_ids)
+	_save_deck_selection()
+	Sfx.play("ui_click")
+	_show_home()
+
+func _restore_default_deck() -> void:
+	deck_draft_ids = _sanitize_optional_ids(ConfigDB.deck.get("defaultOptionalIds", []))
+	Sfx.play("ui_click")
+	_rebuild_deck_editor()
+	_sync_panel_bg()
+
+func _on_secondary_pressed() -> void:
+	if state == State.HOME:
+		Sfx.play("ui_click")
+		_show_deck()
+	elif state == State.DECK:
+		_restore_default_deck()
 
 func _sb(path: String, margin: float, content: float, tint: Color = Color.WHITE) -> StyleBoxTexture:
 	var sb := StyleBoxTexture.new()
@@ -1225,8 +1508,11 @@ func _build_ui_styles() -> void:
 	primary_btn.add_theme_color_override("font_color", Color.WHITE)
 	primary_btn.add_theme_color_override("font_hover_color", Color.WHITE)
 	primary_btn.add_theme_font_size_override("font_size", 22)
+	primary_btn.add_theme_color_override("font_pressed_color", Color.WHITE)
 	primary_btn.icon = null
 	primary_btn.focus_mode = Control.FOCUS_NONE
+	primary_btn.custom_minimum_size = Vector2(200, 56)
+	_build_button_row()
 	# 面板底
 	var panel_parent := overlay
 	if panel_parent.get_node_or_null("PanelBg") == null:
@@ -1289,22 +1575,26 @@ func _show_upgrade() -> void:
 	body_label.add_theme_font_size_override("font_size", 17)
 	_clear_extra()
 	extra_box.visible = true
-	var hb := HBoxContainer.new()
-	hb.alignment = BoxContainer.ALIGNMENT_CENTER
-	hb.add_theme_constant_override("separation", 8)
-	hb.add_child(_mk_label("已选强化：", 15, Color(0.4, 0.35, 0.32)))
-	hb.add_child(_upgrade_icons_row(picked_upgrades))
-	extra_box.add_child(hb)
+	var block := VBoxContainer.new()
+	block.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	block.add_theme_constant_override("separation", 4)
+	var cap := _mk_label("已选强化", 15, Color(0.4, 0.35, 0.32))
+	cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	block.add_child(cap)
+	block.add_child(_upgrade_icons_row(picked_upgrades))
+	extra_box.add_child(block)
 	note_label.text = "点击选项卡，或按数字键 1 / 2 / 3 选择。（层间强化目前是占位内容）"
 	note_label.add_theme_font_size_override("font_size", 13)
-	primary_btn.visible = false
+	_set_buttons("")
 	choices_box.visible = true
+	choices_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for c in choices_box.get_children():
 		c.queue_free()
 	for i in range(current_choices.size()):
 		var u: Dictionary = current_choices[i]
 		var btn := Button.new()
-		btn.custom_minimum_size = Vector2(600, 92)
+		btn.custom_minimum_size = Vector2(0, 108)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		btn.focus_mode = Control.FOCUS_NONE
 		btn.add_theme_stylebox_override("normal", _card_normal)
 		btn.add_theme_stylebox_override("hover", _card_hover)
@@ -1356,7 +1646,7 @@ func _show_upgrade() -> void:
 		name_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		name_row.add_theme_constant_override("separation", 10)
 		texts.add_child(name_row)
-		var nm := _mk_label(str(u.name), 24, Color(0.15, 0.1, 0.08))
+		var nm := _mk_label(str(u.name), 22, Color(0.15, 0.1, 0.08))
 		name_row.add_child(nm)
 		if u.has("category"):
 			var cat := PanelContainer.new()
@@ -1371,14 +1661,16 @@ func _show_upgrade() -> void:
 				owned += 1
 		if owned > 0:
 			name_row.add_child(_mk_label("已选 ×%d" % owned, 14, Color(0.55, 0.4, 0.2)))
-		texts.add_child(_mk_label(str(u.desc), 17, Color(0.3, 0.25, 0.21)))
-
+		var desc_l := _mk_label(str(u.desc), 16, Color(0.3, 0.25, 0.21))
+		desc_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		texts.add_child(desc_l)
 		var prev := _upgrade_preview(u)
 		if prev != "":
-			var pv := _mk_label(prev, 16, Color(0.12, 0.42, 0.2))
-			pv.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-			pv.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-			row.add_child(pv)
+			var pv := _mk_label(prev, 15, Color(0.12, 0.42, 0.2))
+			pv.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			pv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			texts.add_child(pv)
 
 		choices_box.add_child(btn)
 	_sync_panel_bg()
@@ -1397,31 +1689,49 @@ func _show_end(win: bool) -> void:
 	_clear_extra()
 	extra_box.visible = true
 	extra_box.add_child(HSeparator.new())
-	var stats := HBoxContainer.new()
-	stats.alignment = BoxContainer.ALIGNMENT_CENTER
-	stats.add_theme_constant_override("separation", 28)
 	var reached := ConfigDB.floors.size() if win else floor_index + 1
-	stats.add_child(_mk_label("到达：第 %d / %d 层" % [reached, ConfigDB.floors.size()], 16, Color(0.22, 0.18, 0.16)))
-	stats.add_child(_mk_label("击败：%d" % kills, 16, Color(0.22, 0.18, 0.16)))
-	stats.add_child(_mk_label("用时：%s" % _fmt_time(run_time), 16, Color(0.22, 0.18, 0.16)))
+	var lines: Array = [
+		"到达：第 %d / %d 层" % [reached, ConfigDB.floors.size()],
+		"击败：%d" % kills,
+		"用时：%s" % _fmt_time(run_time),
+	]
 	if win:
-		stats.add_child(_mk_label("剩余生命：%d" % maxi(0, int(ceil(player.hp))), 16, Color(0.22, 0.18, 0.16)))
-	extra_box.add_child(stats)
-	var hb := HBoxContainer.new()
-	hb.alignment = BoxContainer.ALIGNMENT_CENTER
-	hb.add_theme_constant_override("separation", 8)
-	hb.add_child(_mk_label("本局强化：", 15, Color(0.4, 0.35, 0.32)))
-	hb.add_child(_upgrade_icons_row(picked_upgrades))
-	extra_box.add_child(hb)
-	note_label.text = "按 重新开始 或 Enter 再来一局"
+		lines.append("剩余生命：%d" % maxi(0, int(ceil(player.hp))))
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 28)
+	grid.add_theme_constant_override("v_separation", 6)
+	for line in lines:
+		var lab := _mk_label(str(line), 16, Color(0.22, 0.18, 0.16))
+		lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		grid.add_child(lab)
+	extra_box.add_child(grid)
+	var block := VBoxContainer.new()
+	block.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	block.add_theme_constant_override("separation", 4)
+	var cap := _mk_label("本局强化", 15, Color(0.4, 0.35, 0.32))
+	cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	block.add_child(cap)
+	block.add_child(_upgrade_icons_row(picked_upgrades))
+	extra_box.add_child(block)
+	note_label.text = "按 返回主页 或 Enter 回到主页"
 	note_label.add_theme_font_size_override("font_size", 13)
 	choices_box.visible = false
-	primary_btn.visible = true
-	primary_btn.text = "重新开始"
+	_set_buttons("返回主页")
 	_sync_panel_bg()
 
 func _on_primary_pressed() -> void:
-	start_run()
+	match state:
+		State.HOME:
+			start_run()
+		State.DECK:
+			_confirm_deck()
+		State.GAMEOVER, State.VICTORY:
+			Sfx.play("ui_click")
+			_show_home()
+		_:
+			start_run()
 
 # 截图验证用：-- --goto-floor=3 直接跳到指定层（只影响带该参数启动的情况）
 func _check_debug_args() -> void:
@@ -1438,11 +1748,15 @@ func _check_debug_args() -> void:
 func get_debug_state() -> Dictionary:
 	var state_name := "UNKNOWN"
 	match state:
-		State.TITLE: state_name = "TITLE"
+		State.HOME: state_name = "HOME"
+		State.DECK: state_name = "DECK"
 		State.PLAYING: state_name = "PLAYING"
 		State.UPGRADE: state_name = "UPGRADE"
 		State.GAMEOVER: state_name = "GAMEOVER"
 		State.VICTORY: state_name = "VICTORY"
+	var deck_ids: Array = []
+	for u in run_deck:
+		deck_ids.append(str(u.get("id", "")))
 	return {
 		"state": state_name,
 		"floor": floor_index + 1,
@@ -1450,6 +1764,8 @@ func get_debug_state() -> Dictionary:
 		"remaining": remaining_monsters() if not player.is_empty() else null,
 		"hp": player.get("hp", null),
 		"maxHp": player.get("max_hp", null),
+		"optionalIds": saved_optional_ids.duplicate(),
+		"runDeck": deck_ids,
 	}
 
 func _shot_floor_when_visible(n: int) -> void:
@@ -1498,7 +1814,7 @@ func _update_autoplay(dt: float) -> void:
 	if state == State.UPGRADE and autoplay_timer > 1.2:
 		choose_upgrade(0)
 		autoplay_timer = 0.0
-	elif state == State.TITLE and autoplay_timer > 0.5:
+	elif state == State.HOME and autoplay_timer > 0.5:
 		start_run()
 		autoplay_timer = 0.0
 	elif (state == State.VICTORY or state == State.GAMEOVER) and autoplay_timer > 1.0:

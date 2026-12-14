@@ -8,6 +8,7 @@ var enemies: Dictionary = {}
 var boss: Dictionary = {}
 var floors: Array = []
 var upgrades: Array = []
+var deck: Dictionary = {}
 var audio: Dictionary = {}
 
 func _ready() -> void:
@@ -20,6 +21,7 @@ func reload() -> void:
 	boss = _load_json("res://data/boss.json")
 	floors = _load_json("res://data/floors.json")
 	upgrades = _load_json("res://data/upgrades.json")
+	deck = _load_json("res://data/deck.json")
 	audio = _load_json("res://data/audio.json")
 
 func _load_json(path: String) -> Variant:
