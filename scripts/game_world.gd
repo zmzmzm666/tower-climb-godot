@@ -1146,9 +1146,31 @@ func _update_buff_chips() -> void:
 		shown += 1
 		chips.add_child(_make_buff_chip(u, int(counts[str(u.id)])))
 	if order.size() > shown:
-		chips.add_child(_mk_label("+%d" % (order.size() - shown), 14, Color(0.8, 0.78, 0.74)))
+		chips.add_child(_make_more_chip(order, counts, shown))
 	# 种类多时 HUD 会被撑宽、整体向两侧挤出画面：按实际宽度逐个收起末尾的 chip，改显示 +N
 	_fit_buff_chips(order, counts)
+
+## 「+N」：强化种类多、末尾的 chip 被收起时显示。做成可悬停的小 chip，
+## 悬停时列出被收起的强化名称、层数和效果，方便查看完整的已选强化。
+func _make_more_chip(order: Array, counts: Dictionary, shown: int) -> PanelContainer:
+	var chip := PanelContainer.new()
+	chip.name = "BuffMore"
+	var csb := _chip_style(Color(0.16, 0.15, 0.2), Color(0.5, 0.46, 0.4))
+	csb.content_margin_left = 6
+	csb.content_margin_right = 6
+	chip.add_theme_stylebox_override("panel", csb)
+	chip.mouse_filter = Control.MOUSE_FILTER_STOP
+	chip.mouse_default_cursor_shape = Control.CURSOR_HELP
+	var hidden := maxi(0, order.size() - shown)
+	var lines: PackedStringArray = ["还有 %d 种强化未显示：" % hidden]
+	for i in range(shown, order.size()):
+		var u: Dictionary = order[i]
+		var n := int(counts.get(str(u.id), 1))
+		lines.append("· %s%s：%s" % [str(u.name), (" ×%d" % n) if n > 1 else "", str(u.get("desc", ""))])
+	chip.tooltip_text = "\n".join(lines)
+	var t := _mk_label("+%d" % hidden, 14, Color(0.9, 0.86, 0.76))
+	chip.add_child(t)
+	return chip
 
 func _make_buff_chip(u: Dictionary, n: int) -> PanelContainer:
 	var chip := PanelContainer.new()
@@ -1194,8 +1216,8 @@ func _fit_buff_chips(order: Array, counts: Dictionary) -> void:
 		for c in chips.get_children():
 			if not c.is_queued_for_deletion():
 				chip_nodes.append(c)
-		# 去掉末尾的 +N 标签（如果有）
-		if not chip_nodes.is_empty() and chip_nodes[-1] is Label:
+		# 去掉末尾的 +N（如果有）。第 3 轮起 +N 是名为 BuffMore 的小 chip，不再是 Label
+		if not chip_nodes.is_empty() and (chip_nodes[-1] is Label or chip_nodes[-1].name == "BuffMore"):
 			var last: Node = chip_nodes.pop_back()
 			chips.remove_child(last)
 			last.queue_free()
@@ -1206,7 +1228,7 @@ func _fit_buff_chips(order: Array, counts: Dictionary) -> void:
 		last_chip.queue_free()
 		var hidden := order.size() - chip_nodes.size()
 		if hidden > 0:
-			chips.add_child(_mk_label("+%d" % hidden, 14, Color(0.8, 0.78, 0.74)))
+			chips.add_child(_make_more_chip(order, counts, chip_nodes.size()))
 		await get_tree().process_frame
 
 # ---------------------------------------------------------------- 面板
