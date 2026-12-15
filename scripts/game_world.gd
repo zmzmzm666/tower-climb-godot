@@ -215,9 +215,28 @@ func _unhandled_input(event: InputEvent) -> void:
 # 竖屏（含 600x640 窄窗口）战斗不再把整张横版竞技场按宽度缩在上方，而是等比放大地图，
 # 让 HUD 下方的画面被地图铺满，镜头跟随角色，并夹在地图范围内，不露出地图外的黑边。
 # 横屏战斗保持原来的整张地图显示（缩放 1、不跟随）。
+const PORTRAIT_CAM_ZOOM := 1.9
 var _cam_follow: bool = false
 var _cam_scale: float = 1.0
 var _cam_pos: Vector2 = Vector2.ZERO   # 镜头左上角对应的竞技场坐标（竞技场坐标从 HUD 下方开始）
+
+func _player_move_limits() -> Rect2:
+	# 返回角色中心可到达的范围（position 为左上，end 为右下）。
+	# 竖屏跟随镜头下，角色贴边时整张贴图都要留在地图内，这样镜头停在地图边缘时也不会把角色裁掉。
+	var r: float = float(player.radius)
+	var lo := Vector2(r, r)
+	var hi := Vector2(arena_size.x - r, arena_size.y - r)
+	if _portrait_combat_layout():
+		var ptex: Texture2D = _tex(player.sprite)
+		var psz: Vector2 = (ptex.get_size() * float(player.sprite_scale)).floor()
+		# 贴图绘制矩形：player.pos - psz/2 + (0, -4)
+		# 额外留一点边距，避免贴图边缘因取整或描边被屏幕边 / HUD 裁掉
+		var m := 10.0
+		lo.x = maxf(lo.x, psz.x * 0.5 + m)
+		hi.x = minf(hi.x, arena_size.x - psz.x * 0.5 - m)
+		lo.y = maxf(lo.y, psz.y * 0.5 + 4.0 + m)
+		hi.y = minf(hi.y, arena_size.y - psz.y * 0.5 + 4.0 - m)
+	return Rect2(lo, hi - lo)
 
 func _update_portrait_camera() -> void:
 	_cam_follow = false
@@ -229,8 +248,14 @@ func _update_portrait_camera() -> void:
 	var area := Vector2(vp.x, vp.y - hud_height)
 	if area.x <= 1.0 or area.y <= 1.0 or arena_size.x <= 1.0 or arena_size.y <= 1.0:
 		return
-	var s := maxf(area.x / arena_size.x, area.y / arena_size.y)
+	# 先取铺满 HUD 下方所需的最小等比缩放，再乘以拉近倍数，让画面只显示角色周围一块，
+	# 左右和上下都跟随角色；同时不超过地图本身，避免露出地图外。
+	var s := maxf(area.x / arena_size.x, area.y / arena_size.y) * PORTRAIT_CAM_ZOOM
 	var vis := area / s
+	# 可见范围不能大于地图，否则边缘会露出地图外
+	if vis.x > arena_size.x or vis.y > arena_size.y:
+		s = maxf(area.x / arena_size.x, area.y / arena_size.y)
+		vis = area / s
 	var target: Vector2 = player.pos - vis * 0.5
 	target.x = clampf(target.x, 0.0, maxf(0.0, arena_size.x - vis.x))
 	target.y = clampf(target.y, 0.0, maxf(0.0, arena_size.y - vis.y))
@@ -692,8 +717,9 @@ func _update_player(dt: float) -> void:
 			player.face_left = v.x < 0.0
 	if player.hurt_flash > 0.0:
 		player.hurt_flash -= dt
-	player.pos.x = clampf(player.pos.x, player.radius, arena_size.x - player.radius)
-	player.pos.y = clampf(player.pos.y, player.radius, arena_size.y - player.radius)
+	var lim := _player_move_limits()
+	player.pos.x = clampf(player.pos.x, lim.position.x, lim.end.x)
+	player.pos.y = clampf(player.pos.y, lim.position.y, lim.end.y)
 	if player.invincible > 0.0:
 		player.invincible -= dt
 	player.attack_timer -= dt
