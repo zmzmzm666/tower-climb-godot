@@ -1,9 +1,9 @@
 {
-  "_comment": "暂定：固定基础牌 + 少量自选槽。可选池多于自选槽，玩家从池里挑最多 optionalSlotCount 张。局内三选一从「本局牌组」抽取，不做完整局外解锁成长线。",
-  "saveVersion": 2,
-  "optionalSlotCount": 3,
+  "_comment": "这一版局内强化池就是 upgrades.json 里的 7 张建议卡，全部放进固定基础牌。可选池留空，旧卡 id 即使还在本地存档里也不会进三选一。不在一局过程中往牌库加牌，也没有付费。自选槽暂不使用。层间三选一按 weight 不放回抽取；同一张可以再次出现，这是沿用原型现状，不是已经确认的规则。若同属性专精再次出现，暂定只提高上一张同属性专精之后拿到、因而仍是原幅度的基础卡。移速用软上限（move_boost 的 softCap / softCapKeep），软上限还是硬上限尚未选定。",
+  "saveVersion": 3,
+  "optionalSlotCount": 0,
   "allowDuplicateOptional": false,
-  "baseUpgradeIds": ["atk_up", "atk_speed", "hp_up", "heal"],
-  "optionalPoolIds": ["atk_pct", "range_up", "speed_up", "atk_up_small", "hp_up_small", "atk_speed_small"],
+  "baseUpgradeIds": ["atk_boost", "aspd_boost", "hp_boost", "move_boost", "atk_spec", "aspd_spec", "hp_spec"],
+  "optionalPoolIds": [],
   "defaultOptionalIds": []
 }

@@ -1,92 +1,88 @@
 [
   {
-    "id": "atk_up",
-    "name": "锋利",
-    "desc": "攻击力 +5",
+    "id": "atk_boost",
+    "name": "输出强化",
+    "desc": "攻击力 +4",
     "effect": "attackDamageAdd",
-    "value": 5,
+    "value": 4,
+    "weight": 10,
     "icon": "res://assets/tiny/tile_0104.png",
-    "category": "攻击"
+    "category": "输出",
+    "cardType": "base",
+    "stat": "attack"
   },
   {
-    "id": "atk_pct",
-    "name": "蓄力",
-    "desc": "攻击力 +25%",
-    "effect": "attackDamageMul",
-    "value": 0.25,
-    "icon": "res://assets/tiny/tile_0103.png",
-    "category": "攻击"
-  },
-  {
-    "id": "atk_speed",
-    "name": "连射",
-    "desc": "攻击间隔缩短 15%",
+    "id": "aspd_boost",
+    "name": "攻速强化",
+    "desc": "攻击间隔缩短 12%",
     "effect": "attackIntervalMul",
-    "value": -0.15,
+    "value": -0.12,
+    "weight": 10,
     "icon": "res://assets/tiny/tile_0129.png",
-    "category": "攻速"
+    "category": "攻速",
+    "cardType": "base",
+    "stat": "attackSpeed"
   },
   {
-    "id": "range_up",
-    "name": "鹰眼",
-    "desc": "索敌范围 +80",
-    "effect": "attackRangeAdd",
-    "value": 80,
-    "icon": "res://assets/ui/icon_target.png",
-    "category": "射程"
-  },
-  {
-    "id": "speed_up",
-    "name": "轻身",
-    "desc": "移动速度 +12%",
-    "effect": "moveSpeedMul",
-    "value": 0.12,
-    "icon": "res://assets/tiny/tile_0113.png",
-    "category": "移动"
-  },
-  {
-    "id": "hp_up",
-    "name": "强健",
-    "desc": "最大生命 +25 并回复 25",
+    "id": "hp_boost",
+    "name": "血量强化",
+    "desc": "最大生命 +20，并回复本次增加的生命",
     "effect": "maxHpAdd",
-    "value": 25,
+    "value": 20,
+    "weight": 10,
     "icon": "res://assets/tiny/tile_0115.png",
-    "category": "生命"
+    "category": "血量",
+    "cardType": "base",
+    "stat": "hp"
   },
   {
-    "id": "heal",
-    "name": "休整",
-    "desc": "回复 35 点生命",
-    "effect": "heal",
-    "value": 35,
-    "icon": "res://assets/tiny/tile_0114.png",
-    "category": "回复"
-  },
-  {
-    "id": "atk_up_small",
-    "name": "磨刃",
-    "desc": "攻击力 +3",
-    "effect": "attackDamageAdd",
-    "value": 3,
-    "icon": "res://assets/tiny/tile_0130.png",
-    "category": "攻击"
-  },
-  {
-    "id": "hp_up_small",
-    "name": "坚韧",
-    "desc": "最大生命 +15 并回复 15",
-    "effect": "maxHpAdd",
+    "id": "move_boost",
+    "name": "移速强化",
+    "desc": "移速 +15（暂定软上限）",
+    "effect": "moveSpeedAdd",
     "value": 15,
-    "icon": "res://assets/tiny/tile_0120.png",
-    "category": "生命"
+    "weight": 8,
+    "icon": "res://assets/tiny/tile_0113.png",
+    "category": "移速",
+    "cardType": "base",
+    "stat": "move",
+    "softCap": 270,
+    "softCapKeep": 0.4
   },
   {
-    "id": "atk_speed_small",
-    "name": "快手",
-    "desc": "攻击间隔缩短 10%",
-    "effect": "attackIntervalMul",
-    "value": -0.1,
+    "id": "atk_spec",
+    "name": "输出专精",
+    "desc": "已有输出强化的加成幅度提高 80%",
+    "effect": "specialize",
+    "value": 0.8,
+    "weight": 5,
+    "icon": "res://assets/tiny/tile_0103.png",
+    "category": "输出",
+    "cardType": "spec",
+    "stat": "attack"
+  },
+  {
+    "id": "aspd_spec",
+    "name": "攻速专精",
+    "desc": "已有攻速强化的缩短比例提高 80%",
+    "effect": "specialize",
+    "value": 0.8,
+    "weight": 5,
     "icon": "res://assets/tiny/tile_0119.png",
-    "category": "攻速"
+    "category": "攻速",
+    "cardType": "spec",
+    "stat": "attackSpeed"
+  },
+  {
+    "id": "hp_spec",
+    "name": "血量专精",
+    "desc": "已有血量强化的加成幅度提高 80%",
+    "effect": "specialize",
+    "value": 0.8,
+    "weight": 5,
+    "icon": "res://assets/tiny/tile_0120.png",
+    "category": "血量",
+    "cardType": "spec",
+    "stat": "hp"
   }
 ]
