@@ -1,6 +1,8 @@
 extends Node2D
 ## 俯视角爬塔：玩法对齐 HTML 白模。配置来自 ConfigDB（data/*.json）。
 
+const UpgradeRulesLib = preload("res://scripts/core/upgrade_rules.gd")
+
 enum State { HOME, DECK, COLLECTION, PLAYING, UPGRADE, GAMEOVER, VICTORY }
 
 var state: State = State.HOME
@@ -134,12 +136,24 @@ func _ready() -> void:
 			call_deferred("_shot_title")
 		if arg == "--hurt-player":
 			call_deferred("_debug_hurt")
+		if arg == "--check-balance":
+			call_deferred("_run_balance_check")
 	randomize()
 	_load_deck_selection()
 	_show_home()
 	if autoplay:
 		await get_tree().create_timer(0.4).timeout
 		start_run()
+
+func _run_balance_check() -> void:
+	# scripts/tools 被 .gdignore 排除在编辑器扫描外，用 load 避免导出时把它当成必须打包的依赖。
+	var script: GDScript = load("res://scripts/tools/check_balance.gd")
+	if script == null:
+		push_error("找不到数值核对脚本")
+		get_tree().quit(1)
+		return
+	var code: int = script.new().run(self)
+	get_tree().quit(code)
 
 func _process(dt: float) -> void:
 	dt = min(dt, 0.05)
@@ -647,6 +661,8 @@ func _new_player() -> Dictionary:
 		"move_speed": float(p.moveSpeed),
 		"attack_damage": float(p.attackDamage),
 		"attack_interval": float(p.attackInterval),
+		"base_attack_interval": float(p.attackInterval),
+		"upgrade_grants": [],
 		"attack_range": float(p.attackRange),
 		"attack_timer": 0.0,
 		"invincible": 0.0,
@@ -963,8 +979,7 @@ func _load_deck_selection() -> void:
 	var data = JSON.parse_string(f.get_as_text())
 	if not (data is Dictionary and data.get("optionalIds") is Array):
 		return
-	# 旧存档（第 1 轮，无 version 字段）原样保留其中的选择，包括当时默认的 3 张全选。
-	# 新默认「不全选」只对没有存档的情况生效。
+	# 不在当前可选池里的 id 直接丢掉。这一版可选池是空的，旧存档里的锋利、蓄力等不会进本局牌组。
 	saved_optional_ids = _sanitize_optional_ids(data.optionalIds)
 
 func _save_deck_selection() -> void:
@@ -987,48 +1002,32 @@ func _build_run_deck() -> Array:
 	return out
 
 func _deck_summary() -> String:
-	var base_n := 0
-	for raw in ConfigDB.deck.get("baseUpgradeIds", []):
-		if not _upgrade_by_id(str(raw)).is_empty():
-			base_n += 1
 	var names: Array = []
-	for raw in saved_optional_ids:
+	for raw in ConfigDB.deck.get("baseUpgradeIds", []):
 		var u := _upgrade_by_id(str(raw))
-		names.append(str(u.get("name", raw)) if not u.is_empty() else str(raw))
-	var opt_text := "、".join(names) if not names.is_empty() else "无"
-	return "基础 %d 张，自选 %d 张：%s" % [base_n, saved_optional_ids.size(), opt_text]
+		if not u.is_empty():
+			names.append(str(u.get("name", raw)))
+	if _deck_is_fixed_pool():
+		return "固定 %d 张：%s" % [names.size(), "、".join(names)]
+	var picked: Array = []
+	for raw in saved_optional_ids:
+		var opt := _upgrade_by_id(str(raw))
+		picked.append(str(opt.get("name", raw)) if not opt.is_empty() else str(raw))
+	var opt_text := "、".join(picked) if not picked.is_empty() else "无"
+	return "基础 %d 张，自选 %d 张：%s" % [names.size(), saved_optional_ids.size(), opt_text]
 
 func pick_choices() -> Array:
 	if run_deck.is_empty():
 		run_deck = _build_run_deck()
-	var pool: Array = run_deck.duplicate()
-	if pool.is_empty():
+	if run_deck.is_empty():
 		push_warning("本局牌组为空，层间三选一没有可选项")
 		return []
-	pool.shuffle()
-	var n: int = mini(int(ConfigDB.settings.get("upgradeChoices", 3)), pool.size())
-	return pool.slice(0, n)
+	# 抽完不从本局牌组移除。同一张可以再次出现，这是原型现状，不是这版新确认的规则。
+	var n: int = mini(int(ConfigDB.settings.get("upgradeChoices", 3)), run_deck.size())
+	return UpgradeRulesLib.weighted_sample(run_deck, n)
 
 func apply_upgrade(u: Dictionary) -> void:
-	var v: float = float(u.value)
-	match str(u.effect):
-		"attackDamageAdd":
-			player.attack_damage += v
-		"attackDamageMul":
-			player.attack_damage *= 1.0 + v
-		"attackIntervalMul":
-			player.attack_interval = max(0.08, player.attack_interval * (1.0 + v))
-		"attackRangeAdd":
-			player.attack_range += v
-		"moveSpeedMul":
-			player.move_speed *= 1.0 + v
-		"maxHpAdd":
-			player.max_hp += v
-			player.hp = min(player.max_hp, player.hp + v)
-		"heal":
-			player.hp = min(player.max_hp, player.hp + v)
-		_:
-			push_warning("未知强化: %s" % u.effect)
+	UpgradeRulesLib.apply(player, u)
 	picked_upgrades.append(u)
 
 func choose_upgrade(i: int) -> void:
@@ -1685,7 +1684,7 @@ func _show_home() -> void:
 	_menu_was_portrait = portrait
 	title_label.text = "俯视角爬塔原型"
 	title_label.add_theme_font_size_override("font_size", 56 if portrait else 38)
-	body_label.text = "一层一层往上打，活下来并清完每一层的怪物。开局前可先配好本局牌组。"
+	body_label.text = "一层一层往上打，活下来并清完每一层的怪物。开局前可查看本局牌组。"
 	body_label.add_theme_font_size_override("font_size", 27 if portrait else 16)
 	_clear_extra()
 	extra_box.visible = true
@@ -1728,7 +1727,7 @@ func _show_home() -> void:
 			if i < ConfigDB.floors.size() - 1:
 				route2.add_child(_mk_label("›", 18, Color(0.4, 0.35, 0.32)))
 		extra_box.add_child(route2)
-	note_label.text = "玩法验证用原型 · 数值和配卡比例标为暂定，见 data/"
+	note_label.text = "玩法验证用原型 · 建议数值仍是暂定，见 data/"
 	note_label.add_theme_font_size_override("font_size", 21 if portrait else 13)
 	choices_box.visible = false
 	_apply_menu_chrome_for_window()
@@ -1844,6 +1843,50 @@ func _pool_card(u: Dictionary, selected: bool, locked: bool) -> Button:
 	row.add_child(tag)
 	return btn
 
+func _deck_is_fixed_pool() -> bool:
+	return int(ConfigDB.deck.get("optionalSlotCount", 0)) <= 0 and _pool_size() == 0
+
+func _fixed_deck_chip(u: Dictionary) -> PanelContainer:
+	var chip := PanelContainer.new()
+	chip.add_theme_stylebox_override("panel", _chip_style(Color(0.86, 0.86, 0.9), Color(0.55, 0.52, 0.48)))
+	chip.tooltip_text = str(u.get("desc", ""))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	chip.add_child(row)
+	if u.has("icon"):
+		var ic := TextureRect.new()
+		ic.texture = _tex(str(u.icon))
+		ic.custom_minimum_size = Vector2(22, 22)
+		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(ic)
+	var weight := int(round(float(u.get("weight", 1))))
+	row.add_child(_mk_label("%s  权重 %d" % [str(u.get("name", "")), weight], 24 if _window_is_portrait() else 15, Color(0.18, 0.14, 0.12)))
+	return chip
+
+func _rebuild_fixed_deck_view() -> void:
+	var portrait := _window_is_portrait()
+	var ids: Array = ConfigDB.deck.get("baseUpgradeIds", [])
+	extra_box.add_child(_section_label("固定 %d 张 · 三选一按权重抽取" % ids.size()))
+	var flow := HFlowContainer.new()
+	flow.alignment = FlowContainer.ALIGNMENT_CENTER
+	flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	flow.add_theme_constant_override("h_separation", 6)
+	flow.add_theme_constant_override("v_separation", 6)
+	for raw in ids:
+		var u := _upgrade_by_id(str(raw))
+		if u.is_empty():
+			continue
+		flow.add_child(_fixed_deck_chip(u))
+	extra_box.add_child(flow)
+	var hint := _mk_label("移速软上限暂定：低于 270 给完整 +15；达到或超过 270 后，新拿到的只保留 40%。\n软上限还是硬上限，还没选定。\n同一张可以再次出现，这是沿用现在的做法，还没单独确认。\n再次出现时，暂定只提高仍是原幅度的基础卡。", 23 if portrait else 14, Color(0.4, 0.35, 0.32))
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	extra_box.add_child(hint)
+
 func _pool_size() -> int:
 	var n := 0
 	for raw in ConfigDB.deck.get("optionalPoolIds", []):
@@ -1854,6 +1897,9 @@ func _pool_size() -> int:
 func _rebuild_deck_editor() -> void:
 	_clear_extra()
 	extra_box.visible = true
+	if _deck_is_fixed_pool():
+		_rebuild_fixed_deck_view()
+		return
 	var portrait := _window_is_portrait()
 	var cap := int(ConfigDB.deck.get("optionalSlotCount", 3))
 	var pool_n := _pool_size()
@@ -2014,7 +2060,10 @@ func _show_collection() -> void:
 	_menu_was_portrait = portrait
 	title_label.text = "局外收藏（暂定）"
 	title_label.add_theme_font_size_override("font_size", 50 if portrait else 28)
-	body_label.text = "收藏只做展示，不会改变本局牌组。\n本局牌组仍 = 固定基础牌 + 最多 %d 张自选牌，自选只从可选池里挑。" % int(ConfigDB.deck.get("optionalSlotCount", 3))
+	if _deck_is_fixed_pool():
+		body_label.text = "收藏只做展示，不会改变本局牌组。\n这一版本局牌组就是下面这些固定牌，层间三选一按权重抽取，没有自选槽。"
+	else:
+		body_label.text = "收藏只做展示，不会改变本局牌组。\n本局牌组仍 = 固定基础牌 + 最多 %d 张自选牌，自选只从可选池里挑。" % int(ConfigDB.deck.get("optionalSlotCount", 3))
 	body_label.add_theme_font_size_override("font_size", 25 if portrait else 15)
 	_clear_extra()
 	extra_box.visible = true
@@ -2037,6 +2086,8 @@ func _show_collection() -> void:
 		else:
 			groups.other += 1
 	var summary := "已拥有 %d 张：固定基础牌 %d 张 · 可选池 %d 张" % [owned.size(), groups.base, groups.pool]
+	if _deck_is_fixed_pool():
+		summary = "已拥有 %d 张，全部在本局牌组里" % owned.size()
 	if groups.other > 0:
 		summary += " · 暂未放入配卡 %d 张" % groups.other
 	extra_box.add_child(_section_label(summary))
@@ -2056,7 +2107,7 @@ func _show_collection() -> void:
 		else:
 			grid.add_child(_collection_card(u, "暂未放入", Color(0.5, 0.47, 0.45)))
 	extra_box.add_child(grid)
-	note_label.text = "暂定雏形：以后局外解锁只扩充收藏和可选池；不改自选槽数量，不往本局牌组加牌，无付费。"
+	note_label.text = "暂定雏形：以后局外解锁只扩充收藏，不往本局牌组加牌，无付费。"
 	note_label.add_theme_font_size_override("font_size", 21 if portrait else 13)
 	choices_box.visible = false
 	_apply_menu_chrome_for_window()
@@ -2079,15 +2130,24 @@ func _show_deck() -> void:
 	title_label.text = "局外配卡"
 	title_label.add_theme_font_size_override("font_size", 50 if portrait else 30)
 	var cap := int(ConfigDB.deck.get("optionalSlotCount", 3))
-	# 第 4 轮：在句号后手动换行。网页版原来会在「最多 3」之后断开，把「3 张」拆到两行（试过不换行空格，Godot 仍会在那里断开）。
-	body_label.text = "本局牌组 = 固定基础牌 + 最多 %d 张自选牌。\n层间三选一只从本局牌组出现，不会额外加入池外的牌。（暂定）" % cap
+	if _deck_is_fixed_pool():
+		body_label.text = "本局牌组就是下面这些固定牌。\n清完一层后三选一按出现权重抽取，最后一层不再给。不会在局内加入别的牌。"
+	else:
+		# 第 4 轮：在句号后手动换行。网页版原来会在「最多 3」之后断开，把「3 张」拆到两行（试过不换行空格，Godot 仍会在那里断开）。
+		body_label.text = "本局牌组 = 固定基础牌 + 最多 %d 张自选牌。\n层间三选一只从本局牌组出现，不会额外加入池外的牌。（暂定）" % cap
 	body_label.add_theme_font_size_override("font_size", 25 if portrait else 15)
 	_rebuild_deck_editor()
-	note_label.text = "暂定规则：可选池、自选槽数量以后可能调整。局外解锁用于扩充收藏，不会一直往本局牌组里加牌。"
+	if _deck_is_fixed_pool():
+		note_label.text = "没有付费。局外解锁以后只扩充收藏，不往本局牌组加牌。"
+	else:
+		note_label.text = "暂定规则：可选池、自选槽数量以后可能调整。局外解锁用于扩充收藏，不会一直往本局牌组里加牌。"
 	note_label.add_theme_font_size_override("font_size", 21 if portrait else 13)
 	choices_box.visible = false
 	_apply_menu_chrome_for_window()
-	_set_buttons("确认返回", "恢复默认")
+	if _deck_is_fixed_pool():
+		_set_buttons("返回主页")
+	else:
+		_set_buttons("确认返回", "恢复默认")
 	_sync_panel_bg()
 
 func _confirm_deck() -> void:
@@ -2700,31 +2760,7 @@ func _reset_joystick() -> void:
 
 # 当前属性 → 选了这个强化之后的属性（只用于显示）
 func _upgrade_preview(u: Dictionary) -> String:
-	if player.is_empty():
-		return ""
-	var v: float = float(u.value)
-	match str(u.effect):
-		"attackDamageAdd":
-			return "攻击力 %s → %s" % [_num(player.attack_damage), _num(player.attack_damage + v)]
-		"attackDamageMul":
-			return "攻击力 %s → %s" % [_num(player.attack_damage), _num(player.attack_damage * (1.0 + v))]
-		"attackIntervalMul":
-			var ni: float = max(0.08, player.attack_interval * (1.0 + v))
-			return "每秒攻击 %s → %s 次" % [_num(1.0 / player.attack_interval), _num(1.0 / ni)]
-		"attackRangeAdd":
-			return "索敌范围 %s → %s" % [_num(player.attack_range), _num(player.attack_range + v)]
-		"moveSpeedMul":
-			return "移动速度 %s → %s" % [_num(player.move_speed), _num(player.move_speed * (1.0 + v))]
-		"maxHpAdd":
-			return "最大生命 %s → %s，生命 %s → %s" % [_num(player.max_hp), _num(player.max_hp + v), _num(player.hp), _num(min(player.max_hp + v, player.hp + v))]
-		"heal":
-			return "生命 %s → %s" % [_num(player.hp), _num(min(player.max_hp, player.hp + v))]
-	return ""
-
-func _num(x: float) -> String:
-	if absf(x - roundf(x)) < 0.05:
-		return str(int(roundf(x)))
-	return "%.1f" % x
+	return str(UpgradeRulesLib.preview_text(player, u))
 
 func _show_upgrade() -> void:
 	_reset_joystick()
@@ -2748,7 +2784,7 @@ func _show_upgrade() -> void:
 	block.add_child(cap)
 	block.add_child(_upgrade_icons_row(picked_upgrades))
 	extra_box.add_child(block)
-	note_label.text = "点击选项卡，或按数字键 1 / 2 / 3 选择。（层间强化目前是占位内容）"
+	note_label.text = "点击选项卡，或按数字键 1 / 2 / 3。建议数值仍是暂定。\n移速低于 270 给完整 +15；达到或超过后，新拿到的只保留 40%。"
 	note_label.add_theme_font_size_override("font_size", 13)
 	_set_buttons("")
 	choices_box.visible = true
@@ -2820,6 +2856,8 @@ func _show_upgrade() -> void:
 			cat.add_theme_stylebox_override("panel", _chip_style(Color(0.3, 0.42, 0.6), Color(0.25, 0.35, 0.52)))
 			cat.add_child(_mk_label(str(u.category), 13, Color.WHITE))
 			name_row.add_child(cat)
+		if u.has("weight"):
+			name_row.add_child(_mk_label("权重 %d" % int(round(float(u.weight))), 13, Color(0.45, 0.38, 0.3)))
 		var owned := 0
 		for pu in picked_upgrades:
 			if str(pu.id) == str(u.id):
