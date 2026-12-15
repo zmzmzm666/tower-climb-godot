@@ -23,7 +23,7 @@ var screenshot_stage: String = ""
 var preview_god: bool = false  # 仅截图验证用：-- --autoplay --preview-god，玩家不受伤
 var secondary_btn: Button
 var collection_btn: Button   # 第 5 轮：主页「局外收藏」入口（只展示，暂定）
-var button_row: HBoxContainer
+var button_row: BoxContainer
 var saved_optional_ids: Array = []
 var deck_draft_ids: Array = []
 var deck_notice: String = ""   # 配卡页的临时提示，例如自选槽已满
@@ -47,6 +47,24 @@ var more_popup: PanelContainer        # 第 4 轮：「+N」点击/点按后展�
 var more_popup_catcher: Control        # 浮层打开时铺满画面，点浮层以外的地方关闭
 var more_popup_label: Label
 var _debug_checked: bool = false
+
+# 第 9 轮：竖屏单独排版 + 战斗虚拟摇杆
+var joy_root: Control
+var joy_base: Control
+var joy_knob: Control
+var joy_touch_index: int = -1
+var joy_vector: Vector2 = Vector2.ZERO
+var joy_origin: Vector2 = Vector2.ZERO
+var _touch_input_seen: bool = false
+var _menu_was_portrait: bool = false
+var _ignore_portrait_rebuild: bool = false
+const JOY_RADIUS := 72.0
+const JOY_KNOB_RADIUS := 30.0
+const JOY_DEADZONE := 0.18
+const JOY_PAD := 26.0
+const PORTRAIT_RATIO := 1.0
+const PANEL_MIN_WIDTH_LAND := 640.0
+const PANEL_MIN_WIDTH_PORTRAIT := 280.0
 
 var _shots_done: Dictionary = {}
 var preview_prefix: String = ""
@@ -102,6 +120,7 @@ func _ready() -> void:
 	_build_ui_styles()
 	_build_hud()
 	_build_extra_box()
+	_build_joystick()
 	get_viewport().size_changed.connect(_on_viewport_size_changed)
 	# URL / 命令行自动试玩：?autoplay=1 或 -- --autoplay
 	for arg in OS.get_cmdline_user_args():
@@ -115,9 +134,6 @@ func _ready() -> void:
 			call_deferred("_shot_title")
 		if arg == "--hurt-player":
 			call_deferred("_debug_hurt")
-	if OS.has_feature("web"):
-		# 网页端可通过 query 开启
-		pass
 	randomize()
 	_load_deck_selection()
 	_show_home()
@@ -137,6 +153,54 @@ func _process(dt: float) -> void:
 	queue_redraw()
 	_update_hud()
 
+func _input(event: InputEvent) -> void:
+	# 第 9 轮虚拟摇杆：与「+N」相同，默认开启触摸模拟鼠标时只处理鼠标事件，
+	# 关闭模拟时只处理触屏事件，避免同一次点按开了又关。
+	if state != State.PLAYING:
+		return
+	if event is InputEventScreenTouch or event is InputEventScreenDrag:
+		_touch_input_seen = true
+		_update_joystick_visibility()
+	if not joy_root or not joy_root.visible:
+		return
+	var emulate := bool(ProjectSettings.get_setting("input_devices/pointing/emulate_mouse_from_touch", true))
+	if event is InputEventScreenTouch:
+		if emulate:
+			return
+		var st := event as InputEventScreenTouch
+		if st.pressed:
+			if joy_touch_index < 0 and _joy_hit(st.position):
+				joy_touch_index = st.index
+				_joy_set_from_pos(st.position)
+				get_viewport().set_input_as_handled()
+		elif st.index == joy_touch_index:
+			_reset_joystick()
+			get_viewport().set_input_as_handled()
+	elif event is InputEventScreenDrag:
+		if emulate:
+			return
+		var sd := event as InputEventScreenDrag
+		if sd.index == joy_touch_index:
+			_joy_set_from_pos(sd.position)
+			get_viewport().set_input_as_handled()
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if not emulate and event.device == InputEvent.DEVICE_ID_EMULATION:
+			return
+		var mb := event as InputEventMouseButton
+		if mb.pressed:
+			if joy_touch_index < 0 and _joy_hit(mb.position):
+				joy_touch_index = 1000
+				_joy_set_from_pos(mb.position)
+				get_viewport().set_input_as_handled()
+		elif joy_touch_index == 1000:
+			_reset_joystick()
+			get_viewport().set_input_as_handled()
+	elif event is InputEventMouseMotion and joy_touch_index == 1000:
+		var mm := event as InputEventMouseMotion
+		if mm.button_mask & MOUSE_BUTTON_MASK_LEFT:
+			_joy_set_from_pos(mm.position)
+			get_viewport().set_input_as_handled()
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		var k: int = event.keycode
@@ -149,7 +213,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _draw() -> void:
 	# 背景（HUD 后面）
-	draw_rect(Rect2(Vector2.ZERO, canvas_size), Color(0.06, 0.05, 0.07), true)
+	draw_rect(Rect2(Vector2.ZERO, _view_size()), Color(0.06, 0.05, 0.07), true)
 	draw_set_transform(Vector2(0, hud_height), 0.0, Vector2.ONE)
 	_draw_floor()
 	if player.is_empty():
@@ -494,6 +558,7 @@ func start_floor(idx: int) -> void:
 	state = State.PLAYING
 	_apply_stretch_for_state()
 	_hide_overlay()
+	_update_joystick_visibility()
 	if autoplay:
 		call_deferred("_shot_floor_when_visible", floor_index + 1)
 
@@ -538,6 +603,9 @@ func _update_playing(dt: float) -> void:
 func _update_player(dt: float) -> void:
 	var dx := 0.0
 	var dy := 0.0
+	if joy_vector.length() > JOY_DEADZONE:
+		dx = joy_vector.x
+		dy = joy_vector.y
 	if Input.is_action_pressed("move_up"):
 		dy -= 1.0
 	if Input.is_action_pressed("move_down"):
@@ -1371,6 +1439,7 @@ func _clear_extra() -> void:
 
 func _hide_overlay() -> void:
 	overlay.visible = false
+	_update_joystick_visibility()
 	_reset_menu_zoom()
 	if panel_bg:
 		panel_bg.visible = false
@@ -1382,13 +1451,15 @@ func _panel_colors(title: Color) -> void:
 	body_label.add_theme_color_override("font_color", Color(0.22, 0.18, 0.16))
 	note_label.add_theme_color_override("font_color", Color(0.4, 0.35, 0.32))
 
-func _info_row(key: String, value: String) -> HBoxContainer:
+func _info_row(key: String, value: String) -> Control:
+	# 竖屏满宽后用横排即可；键列略收窄，值自动换行，避免窄栏把「WASD 移动」拆碎
 	var hb := HBoxContainer.new()
-	hb.add_theme_constant_override("separation", 14)
-	var k := _mk_label(key, 17, Color(0.2, 0.32, 0.5))
-	k.custom_minimum_size = Vector2(96, 0)
+	hb.add_theme_constant_override("separation", 10 if _window_is_portrait() else 14)
+	hb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var k := _mk_label(key, 25 if _window_is_portrait() else 17, Color(0.2, 0.32, 0.5))
+	k.custom_minimum_size = Vector2(112 if _window_is_portrait() else 96, 0)
 	hb.add_child(k)
-	var v := _mk_label(value, 17, Color(0.2, 0.16, 0.14))
+	var v := _mk_label(value, 25 if _window_is_portrait() else 17, Color(0.2, 0.16, 0.14))
 	v.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hb.add_child(v)
@@ -1482,7 +1553,7 @@ func _set_buttons(primary_text: String, secondary_text: String = "") -> void:
 	button_row.visible = primary_btn.visible or secondary_btn.visible
 
 func _section_label(text: String) -> Label:
-	var l := _mk_label(text, 16, Color(0.2, 0.32, 0.5))
+	var l := _mk_label(text, 25 if _window_is_portrait() else 16, Color(0.2, 0.32, 0.5))
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return l
@@ -1528,38 +1599,63 @@ func _show_home() -> void:
 	state = State.HOME
 	_hide_more_popup()
 	_leave_combat_view()
+	_reset_joystick()
+	_update_joystick_visibility()
 	_set_menu_backdrop(true)
 	_set_panel_compact(false)
 	overlay.visible = true
 	_panel_colors(Color(0.16, 0.12, 0.1))
+	var portrait := _window_is_portrait()
+	_menu_was_portrait = portrait
 	title_label.text = "俯视角爬塔原型"
-	title_label.add_theme_font_size_override("font_size", 38)
+	title_label.add_theme_font_size_override("font_size", 56 if portrait else 38)
 	body_label.text = "一层一层往上打，活下来并清完每一层的怪物。开局前可先配好本局牌组。"
-	body_label.add_theme_font_size_override("font_size", 16)
+	body_label.add_theme_font_size_override("font_size", 27 if portrait else 16)
 	_clear_extra()
 	extra_box.visible = true
 	extra_box.add_child(HSeparator.new())
 	extra_box.add_child(_info_row("目标", "打完第 %d 层即通关（暂定）" % ConfigDB.floors.size()))
-	extra_box.add_child(_info_row("操作", "WASD 移动 · 自动攻击 · 清层后三选一"))
+	extra_box.add_child(_info_row("操作", "键盘或触屏拖动移动 · 自动攻击 · 清层后三选一"))
 	extra_box.add_child(_info_row("声音", "点开始后出声 · 战斗中按 M 或右上角静音"))
 	extra_box.add_child(_info_row("本局牌组", _deck_summary()))
-	var route := HBoxContainer.new()
-	route.alignment = BoxContainer.ALIGNMENT_CENTER
-	route.add_theme_constant_override("separation", 6)
-	route.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	for i in range(ConfigDB.floors.size()):
-		var f: Dictionary = ConfigDB.floors[i]
-		var chip := PanelContainer.new()
-		var boss: bool = bool(f.get("isBoss", false))
-		chip.add_theme_stylebox_override("panel", _chip_style(Color(0.95, 0.82, 0.8) if boss else Color(0.86, 0.86, 0.9), Color(0.75, 0.3, 0.25) if boss else Color(0.6, 0.58, 0.62)))
-		chip.add_child(_mk_label("%d%s" % [i + 1, " Boss" if boss else ""], 15, Color(0.18, 0.14, 0.12)))
-		route.add_child(chip)
-		if i < ConfigDB.floors.size() - 1:
-			route.add_child(_mk_label("›", 18, Color(0.4, 0.35, 0.32)))
-	extra_box.add_child(route)
+	if portrait:
+		var route := GridContainer.new()
+		route.columns = 3
+		route.add_theme_constant_override("h_separation", 10)
+		route.add_theme_constant_override("v_separation", 10)
+		route.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		for i in range(ConfigDB.floors.size()):
+			var f: Dictionary = ConfigDB.floors[i]
+			var chip := PanelContainer.new()
+			chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			chip.custom_minimum_size = Vector2(0, 76.0 if get_viewport().get_visible_rect().size.y < 1300.0 else 104.0)
+			var boss: bool = bool(f.get("isBoss", false))
+			chip.add_theme_stylebox_override("panel", _chip_style(Color(0.95, 0.82, 0.8) if boss else Color(0.86, 0.86, 0.9), Color(0.75, 0.3, 0.25) if boss else Color(0.6, 0.58, 0.62)))
+			var lab := _mk_label("%d%s" % [i + 1, " Boss" if boss else ""], 30, Color(0.18, 0.14, 0.12))
+			lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			chip.add_child(lab)
+			route.add_child(chip)
+		extra_box.add_child(route)
+	else:
+		var route2 := HBoxContainer.new()
+		route2.alignment = BoxContainer.ALIGNMENT_CENTER
+		route2.add_theme_constant_override("separation", 6)
+		route2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		for i in range(ConfigDB.floors.size()):
+			var f2: Dictionary = ConfigDB.floors[i]
+			var chip2 := PanelContainer.new()
+			var boss2: bool = bool(f2.get("isBoss", false))
+			chip2.add_theme_stylebox_override("panel", _chip_style(Color(0.95, 0.82, 0.8) if boss2 else Color(0.86, 0.86, 0.9), Color(0.75, 0.3, 0.25) if boss2 else Color(0.6, 0.58, 0.62)))
+			chip2.add_child(_mk_label("%d%s" % [i + 1, " Boss" if boss2 else ""], 15, Color(0.18, 0.14, 0.12)))
+			route2.add_child(chip2)
+			if i < ConfigDB.floors.size() - 1:
+				route2.add_child(_mk_label("›", 18, Color(0.4, 0.35, 0.32)))
+		extra_box.add_child(route2)
 	note_label.text = "玩法验证用原型 · 数值和配卡比例标为暂定，见 data/"
-	note_label.add_theme_font_size_override("font_size", 13)
+	note_label.add_theme_font_size_override("font_size", 21 if portrait else 13)
 	choices_box.visible = false
+	_apply_menu_chrome_for_window()
 	_set_buttons("开始爬塔", "局外配卡")
 	collection_btn.visible = true
 	_sync_panel_bg()
@@ -1582,20 +1678,20 @@ func _deck_base_chip(u: Dictionary) -> PanelContainer:
 		ic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_child(ic)
-	row.add_child(_mk_label(str(u.get("name", "")), 15, Color(0.18, 0.14, 0.12)))
+	row.add_child(_mk_label(str(u.get("name", "")), 24 if _window_is_portrait() else 15, Color(0.18, 0.14, 0.12)))
 	return chip
 
 func _slot_chip(u: Dictionary, idx: int) -> PanelContainer:
 	var chip := PanelContainer.new()
 	chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	chip.custom_minimum_size = Vector2(0, 34)
+	chip.custom_minimum_size = Vector2(0, 56 if _window_is_portrait() else 34)
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 6)
 	chip.add_child(row)
 	if u.is_empty():
 		chip.add_theme_stylebox_override("panel", _chip_style(Color(0.9, 0.9, 0.92), Color(0.7, 0.68, 0.66)))
-		row.add_child(_mk_label("空槽 %d" % (idx + 1), 15, Color(0.55, 0.52, 0.5)))
+		row.add_child(_mk_label("空槽 %d" % (idx + 1), 24 if _window_is_portrait() else 15, Color(0.55, 0.52, 0.5)))
 	else:
 		chip.add_theme_stylebox_override("panel", _chip_style(Color(0.86, 0.93, 0.82), Color(0.25, 0.55, 0.3)))
 		if u.has("icon"):
@@ -1606,7 +1702,7 @@ func _slot_chip(u: Dictionary, idx: int) -> PanelContainer:
 			ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 			ic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 			row.add_child(ic)
-		row.add_child(_mk_label(str(u.get("name", "")), 16, Color(0.18, 0.14, 0.12)))
+		row.add_child(_mk_label(str(u.get("name", "")), 25 if _window_is_portrait() else 16, Color(0.18, 0.14, 0.12)))
 	return chip
 
 func _pool_card(u: Dictionary, selected: bool, locked: bool) -> Button:
@@ -1657,17 +1753,17 @@ func _pool_card(u: Dictionary, selected: bool, locked: bool) -> Button:
 	texts.add_theme_constant_override("separation", 0)
 	row.add_child(texts)
 	var dim := locked and not selected
-	var nm := _mk_label(str(u.get("name", "")), 17, Color(0.5, 0.48, 0.46) if dim else Color(0.15, 0.1, 0.08))
+	var nm := _mk_label(str(u.get("name", "")), 27 if _window_is_portrait() else 17, Color(0.5, 0.48, 0.46) if dim else Color(0.15, 0.1, 0.08))
 	texts.add_child(nm)
-	var ds := _mk_label(str(u.get("desc", "")), 13, Color(0.55, 0.52, 0.5) if dim else Color(0.32, 0.27, 0.23))
+	var ds := _mk_label(str(u.get("desc", "")), 21 if _window_is_portrait() else 13, Color(0.55, 0.52, 0.5) if dim else Color(0.32, 0.27, 0.23))
 	ds.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ds.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	texts.add_child(ds)
 	var tag_text := "✓ 已选" if selected else ("槽已满" if locked else "可选")
 	var tag_col := Color(0.2, 0.45, 0.22) if selected else Color(0.5, 0.47, 0.45)
-	var tag := _mk_label(tag_text, 14, tag_col)
+	var tag := _mk_label(tag_text, 22 if _window_is_portrait() else 14, tag_col)
 	tag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	tag.custom_minimum_size = Vector2(52, 0)
+	tag.custom_minimum_size = Vector2(84 if _window_is_portrait() else 52, 0)
 	tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	row.add_child(tag)
 	return btn
@@ -1682,23 +1778,39 @@ func _pool_size() -> int:
 func _rebuild_deck_editor() -> void:
 	_clear_extra()
 	extra_box.visible = true
+	var portrait := _window_is_portrait()
 	var cap := int(ConfigDB.deck.get("optionalSlotCount", 3))
 	var pool_n := _pool_size()
 	extra_box.add_child(_section_label("固定基础牌 %d 张（每局都带上）" % ConfigDB.deck.get("baseUpgradeIds", []).size()))
-	var base_row := HBoxContainer.new()
-	base_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	base_row.add_theme_constant_override("separation", 6)
-	base_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	for raw in ConfigDB.deck.get("baseUpgradeIds", []):
-		var u := _upgrade_by_id(str(raw))
-		if u.is_empty():
-			continue
-		base_row.add_child(_deck_base_chip(u))
-	extra_box.add_child(base_row)
+	if portrait:
+		var base_grid := GridContainer.new()
+		base_grid.columns = 2
+		base_grid.add_theme_constant_override("h_separation", 8)
+		base_grid.add_theme_constant_override("v_separation", 6)
+		base_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		for raw in ConfigDB.deck.get("baseUpgradeIds", []):
+			var u := _upgrade_by_id(str(raw))
+			if u.is_empty():
+				continue
+			var chip := _deck_base_chip(u)
+			chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			base_grid.add_child(chip)
+		extra_box.add_child(base_grid)
+	else:
+		var base_row := HBoxContainer.new()
+		base_row.alignment = BoxContainer.ALIGNMENT_CENTER
+		base_row.add_theme_constant_override("separation", 6)
+		base_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		for raw in ConfigDB.deck.get("baseUpgradeIds", []):
+			var u2 := _upgrade_by_id(str(raw))
+			if u2.is_empty():
+				continue
+			base_row.add_child(_deck_base_chip(u2))
+		extra_box.add_child(base_row)
 
 	var sel_n := deck_draft_ids.size()
 	extra_box.add_child(_section_label("自选槽 · 已选 %d / %d" % [sel_n, cap]))
-	var slots := HBoxContainer.new()
+	var slots = VBoxContainer.new() if portrait else HBoxContainer.new()
 	slots.add_theme_constant_override("separation", 8)
 	slots.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for i in range(cap):
@@ -1715,25 +1827,27 @@ func _rebuild_deck_editor() -> void:
 			hint_text = "自选槽已满：点已选的牌可以取消，再换别的"
 		else:
 			hint_text = "点可选池里的牌加入，点已选的牌取消。可以不选满，甚至不选"
-	var hint := _mk_label(hint_text, 14, Color(0.6, 0.3, 0.12) if deck_notice != "" else Color(0.4, 0.35, 0.32))
+	var hint := _mk_label(hint_text, 23 if portrait else 14, Color(0.6, 0.3, 0.12) if deck_notice != "" else Color(0.4, 0.35, 0.32))
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	extra_box.add_child(hint)
 
 	var grid := GridContainer.new()
-	grid.columns = 2
+	grid.columns = 1 if portrait else 2
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_theme_constant_override("h_separation", 8)
-	grid.add_theme_constant_override("v_separation", 6)
+	grid.add_theme_constant_override("v_separation", 8 if portrait else 6)
 	var locked := sel_n >= cap
 	for raw in ConfigDB.deck.get("optionalPoolIds", []):
 		var uid := str(raw)
-		var u := _upgrade_by_id(uid)
-		if u.is_empty():
+		var u3 := _upgrade_by_id(uid)
+		if u3.is_empty():
 			continue
 		var selected := deck_draft_ids.has(uid)
-		var btn := _pool_card(u, selected, locked)
+		var btn := _pool_card(u3, selected, locked)
+		if portrait:
+			btn.custom_minimum_size = Vector2(0, 92)
 		var picked_id := uid
 		btn.pressed.connect(func(): _toggle_optional(picked_id))
 		grid.add_child(btn)
@@ -1777,7 +1891,7 @@ func _on_collection_pressed() -> void:
 func _collection_card(u: Dictionary, where: String, where_col: Color) -> PanelContainer:
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	card.custom_minimum_size = Vector2(0, 42)
+	card.custom_minimum_size = Vector2(0, 84 if _window_is_portrait() else 42)
 	var csb := _flat_choice_style(Color(0.9, 0.9, 0.92), Color(0.55, 0.52, 0.5))
 	csb.content_margin_top = 4
 	csb.content_margin_bottom = 4
@@ -1799,14 +1913,14 @@ func _collection_card(u: Dictionary, where: String, where_col: Color) -> PanelCo
 	texts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	texts.add_theme_constant_override("separation", 0)
 	row.add_child(texts)
-	texts.add_child(_mk_label(str(u.get("name", "")), 17, Color(0.15, 0.1, 0.08)))
-	var ds := _mk_label(str(u.get("desc", "")), 13, Color(0.32, 0.27, 0.23))
+	texts.add_child(_mk_label(str(u.get("name", "")), 27 if _window_is_portrait() else 17, Color(0.15, 0.1, 0.08)))
+	var ds := _mk_label(str(u.get("desc", "")), 21 if _window_is_portrait() else 13, Color(0.32, 0.27, 0.23))
 	ds.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ds.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	texts.add_child(ds)
-	var tag := _mk_label(where, 14, where_col)
+	var tag := _mk_label(where, 22 if _window_is_portrait() else 14, where_col)
 	tag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	tag.custom_minimum_size = Vector2(72, 0)
+	tag.custom_minimum_size = Vector2(150 if _window_is_portrait() else 72, 0)
 	tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	row.add_child(tag)
 	return card
@@ -1814,14 +1928,18 @@ func _collection_card(u: Dictionary, where: String, where_col: Color) -> PanelCo
 func _show_collection() -> void:
 	state = State.COLLECTION
 	_hide_more_popup()
+	_reset_joystick()
+	_update_joystick_visibility()
 	_set_menu_backdrop(true)
 	_set_panel_compact(true)
 	overlay.visible = true
 	_panel_colors(Color(0.16, 0.12, 0.1))
+	var portrait := _window_is_portrait()
+	_menu_was_portrait = portrait
 	title_label.text = "局外收藏（暂定）"
-	title_label.add_theme_font_size_override("font_size", 28)
+	title_label.add_theme_font_size_override("font_size", 50 if portrait else 28)
 	body_label.text = "收藏只做展示，不会改变本局牌组。\n本局牌组仍 = 固定基础牌 + 最多 %d 张自选牌，自选只从可选池里挑。" % int(ConfigDB.deck.get("optionalSlotCount", 3))
-	body_label.add_theme_font_size_override("font_size", 15)
+	body_label.add_theme_font_size_override("font_size", 25 if portrait else 15)
 	_clear_extra()
 	extra_box.visible = true
 
@@ -1848,10 +1966,10 @@ func _show_collection() -> void:
 	extra_box.add_child(_section_label(summary))
 
 	var grid := GridContainer.new()
-	grid.columns = 2
+	grid.columns = 1 if portrait else 2
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_theme_constant_override("h_separation", 8)
-	grid.add_theme_constant_override("v_separation", 4)
+	grid.add_theme_constant_override("v_separation", 6 if portrait else 4)
 	for u in owned:
 		var uid := str(u.get("id", ""))
 		if base_ids.has(uid):
@@ -1862,32 +1980,37 @@ func _show_collection() -> void:
 		else:
 			grid.add_child(_collection_card(u, "暂未放入", Color(0.5, 0.47, 0.45)))
 	extra_box.add_child(grid)
-
 	note_label.text = "暂定雏形：以后局外解锁只扩充收藏和可选池；不改自选槽数量，不往本局牌组加牌，无付费。"
-	note_label.add_theme_font_size_override("font_size", 13)
+	note_label.add_theme_font_size_override("font_size", 21 if portrait else 13)
 	choices_box.visible = false
+	_apply_menu_chrome_for_window()
 	_set_buttons("返回主页")
 	_sync_panel_bg()
 
 func _show_deck() -> void:
 	state = State.DECK
 	_hide_more_popup()
+	_reset_joystick()
+	_update_joystick_visibility()
 	deck_draft_ids = saved_optional_ids.duplicate()
 	deck_notice = ""
 	overlay.visible = true
 	_set_menu_backdrop(true)
 	_set_panel_compact(true)
 	_panel_colors(Color(0.16, 0.12, 0.1))
+	var portrait := _window_is_portrait()
+	_menu_was_portrait = portrait
 	title_label.text = "局外配卡"
-	title_label.add_theme_font_size_override("font_size", 30)
+	title_label.add_theme_font_size_override("font_size", 50 if portrait else 30)
 	var cap := int(ConfigDB.deck.get("optionalSlotCount", 3))
 	# 第 4 轮：在句号后手动换行。网页版原来会在「最多 3」之后断开，把「3 张」拆到两行（试过不换行空格，Godot 仍会在那里断开）。
 	body_label.text = "本局牌组 = 固定基础牌 + 最多 %d 张自选牌。\n层间三选一只从本局牌组出现，不会额外加入池外的牌。（暂定）" % cap
-	body_label.add_theme_font_size_override("font_size", 15)
+	body_label.add_theme_font_size_override("font_size", 25 if portrait else 15)
 	_rebuild_deck_editor()
 	note_label.text = "暂定规则：可选池、自选槽数量以后可能调整。局外解锁用于扩充收藏，不会一直往本局牌组里加牌。"
-	note_label.add_theme_font_size_override("font_size", 13)
+	note_label.add_theme_font_size_override("font_size", 21 if portrait else 13)
 	choices_box.visible = false
+	_apply_menu_chrome_for_window()
 	_set_buttons("确认返回", "恢复默认")
 	_sync_panel_bg()
 
@@ -1970,8 +2093,19 @@ const MENU_ZOOM_MAX_WINDOW_RATIO := 1.45
 const MENU_ZOOM_MARGIN := 8.0
 var menu_zoom := 1.0
 
+
 func _is_menu_state() -> bool:
 	return state == State.HOME or state == State.DECK or state == State.COLLECTION
+
+func _window_aspect() -> float:
+	var ws := Vector2(DisplayServer.window_get_size())
+	if ws.x <= 0.0 or ws.y <= 0.0:
+		return 1.6
+	return ws.x / ws.y
+
+func _window_is_portrait() -> bool:
+	# 宽高比明显小于 1：手机竖屏（如 420x760）。窄方窗 600x640 也会进来，单独排版；横屏 1000x660 不进。
+	return _window_aspect() < PORTRAIT_RATIO
 
 func _window_is_taller_than_base() -> bool:
 	var ws := Vector2(DisplayServer.window_get_size())
@@ -1979,9 +2113,328 @@ func _window_is_taller_than_base() -> bool:
 		return false
 	return ws.x / ws.y < MENU_ZOOM_MAX_WINDOW_RATIO
 
+func _apply_menu_chrome_for_window() -> void:
+	var portrait := _window_is_portrait() and _is_menu_state()
+	# 竖屏宽度交给 _portrait_fill_panel_height（接近满宽）；这里只恢复横屏最小宽
+	if not portrait:
+		panel.custom_minimum_size = Vector2(PANEL_MIN_WIDTH_LAND, 0)
+		panel.clip_contents = false
+	# 600x640 这类偏方窗口画布高度只有约 1024，三个竖排大按钮放不下，改为底部一排三个，字号仍用竖屏大字号
+	_ensure_button_row_axis(portrait and not _portrait_short_canvas())
+	if portrait and _portrait_short_canvas():
+		_portrait_short_button_row()
+
+func _ensure_button_row_axis(vertical: bool) -> void:
+	if button_row == null:
+		return
+	var is_vbox := button_row is VBoxContainer
+	if vertical == is_vbox:
+		button_row.alignment = BoxContainer.ALIGNMENT_CENTER
+		button_row.add_theme_constant_override("separation", 22 if vertical else 18)
+		for c in button_row.get_children():
+			if c is Button:
+				var b := c as Button
+				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL if vertical else Control.SIZE_SHRINK_CENTER
+				b.custom_minimum_size = Vector2(0, _portrait_button_height()) if vertical else Vector2(200, 56)
+				b.add_theme_font_size_override("font_size", 36 if vertical else 22)
+		return
+	var kids: Array = []
+	for c in button_row.get_children():
+		kids.append(c)
+	for c in kids:
+		button_row.remove_child(c)
+	var parent := button_row.get_parent()
+	var idx := button_row.get_index()
+	parent.remove_child(button_row)
+	button_row.free()
+	button_row = VBoxContainer.new() if vertical else HBoxContainer.new()
+	button_row.name = "ButtonRow"
+	button_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	button_row.add_theme_constant_override("separation", 22 if vertical else 18)
+	button_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for c in kids:
+		button_row.add_child(c)
+		if c is Button:
+			var b2 := c as Button
+			b2.size_flags_horizontal = Control.SIZE_EXPAND_FILL if vertical else Control.SIZE_SHRINK_CENTER
+			b2.custom_minimum_size = Vector2(0, _portrait_button_height()) if vertical else Vector2(200, 56)
+			b2.add_theme_font_size_override("font_size", 36 if vertical else 22)
+	parent.add_child(button_row)
+	parent.move_child(button_row, idx)
+
+func _clear_portrait_spacer() -> void:
+	var holders: Array = [panel]
+	if extra_box:
+		holders.append(extra_box)
+	for h in holders:
+		for c in (h as Node).get_children():
+			if c.has_meta("portrait_spacer"):
+				(h as Node).remove_child(c)
+				c.free()
+
+func _portrait_short_canvas() -> bool:
+	return get_viewport().get_visible_rect().size.y < 1300.0
+
+func _portrait_short_button_row() -> void:
+	if button_row == null or button_row is VBoxContainer:
+		return
+	button_row.add_theme_constant_override("separation", 14)
+	for c in button_row.get_children():
+		if c is Button:
+			var b := c as Button
+			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			b.custom_minimum_size = Vector2(0, 84)
+			b.add_theme_font_size_override("font_size", 36)
+
+func _portrait_button_height() -> float:
+	# 600x640 这类偏方窗口可视高度（画布单位）较小，按钮略矮但仍明显高于文字；420x760 用更高的按钮
+	var vp := get_viewport().get_visible_rect().size
+	return 68.0 if vp.y < 1300.0 else 112.0
+
+func _portrait_spacer(tag: String) -> Control:
+	var sp := Control.new()
+	sp.name = "PortraitSpacer" + tag
+	sp.set_meta("portrait_spacer", true)
+	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sp.custom_minimum_size = Vector2(0, 0)
+	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sp.size_flags_vertical = Control.SIZE_FILL
+	return sp
+
+var _portrait_fill_running: bool = false
+var _portrait_fill_again: bool = false
+var _portrait_pending_sep: float = 0.0
+
+func _portrait_avail_height() -> float:
+	var vp := get_viewport().get_visible_rect().size
+	var host := overlay.get_node_or_null("Center")
+	var m_t := 12
+	var m_b := 16
+	if host is MarginContainer:
+		m_t = int(host.get_theme_constant("margin_top"))
+		m_b = int(host.get_theme_constant("margin_bottom"))
+	return vp.y - float(m_t + m_b)
+
+func _portrait_pending_separations() -> float:
+	return _portrait_pending_sep
+
+func _portrait_panel_used_height() -> float:
+	var used := 0.0
+	var count := 0
+	for c in panel.get_children():
+		var ctl := c as Control
+		if ctl == null or not ctl.visible:
+			continue
+		used += ctl.get_combined_minimum_size().y
+		count += 1
+	used += float(panel.get_theme_constant("separation")) * float(maxi(count - 1, 0))
+	return used
+
+# 竖屏主页：把多余高度按权重分给几处固定间距，而不是只堆在按钮上方。
+# 固定最小高度在 ScrollContainer 里也生效；内容本身超过可视高度时（600x640）间距为 0，可以滚动。
+func _portrait_distribute_home_space() -> void:
+	if state != State.HOME or extra_box == null:
+		return
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var slots: Array = []
+	_portrait_pending_sep = 0.0
+	var kids: Array = extra_box.get_children()
+	var n := 0
+	for c in kids:
+		if c is HSeparator:
+			var sp := _portrait_spacer("Info%d" % n)
+			extra_box.add_child(sp)
+			extra_box.move_child(sp, c.get_index() + 1)
+			slots.append([sp, 1.0])
+			_portrait_pending_sep += float(extra_box.get_theme_constant("separation"))
+			n += 1
+		elif c is GridContainer:
+			var sp2 := _portrait_spacer("Grid%d" % n)
+			extra_box.add_child(sp2)
+			extra_box.move_child(sp2, c.get_index())
+			slots.append([sp2, 1.2])
+			_portrait_pending_sep += float(extra_box.get_theme_constant("separation"))
+			n += 1
+	if note_label.get_parent() == panel:
+		var sp3 := _portrait_spacer("Note")
+		panel.add_child(sp3)
+		panel.move_child(sp3, note_label.get_index())
+		slots.append([sp3, 1.0])
+		_portrait_pending_sep += float(panel.get_theme_constant("separation"))
+	if button_row != null and button_row.get_parent() == panel:
+		var sp4 := _portrait_spacer("Btn")
+		panel.add_child(sp4)
+		panel.move_child(sp4, button_row.get_index())
+		slots.append([sp4, 1.6])
+		_portrait_pending_sep += float(panel.get_theme_constant("separation"))
+	await get_tree().process_frame
+	# 以可用高度为准（面板可能已被上一轮间距撑高），并预留以后还会插入的间距所占的 separation
+	var free_h := _portrait_avail_height() - _portrait_panel_used_height() - _portrait_pending_separations()
+	if free_h <= 4.0 or slots.is_empty():
+		return
+	var total_w := 0.0
+	for s in slots:
+		total_w += float(s[1])
+	for s in slots:
+		var h := floorf(free_h * float(s[1]) / total_w)
+		(s[0] as Control).custom_minimum_size = Vector2(0, h)
+
+func _portrait_cover_bg(vp: Vector2) -> void:
+	# 铺满浅色底，消除深色 letterbox
+	if panel_bg == null:
+		return
+	panel_bg.visible = overlay.visible
+	panel_bg.position = Vector2.ZERO
+	panel_bg.size = vp
+
+func _portrait_scroll_wrap(enable: bool) -> void:
+	# 竖屏：面板放进 ScrollContainer。600x640 这类偏方的窗口可视高度不够时可以上下滚动，按钮仍能点到。
+	var host := overlay.get_node_or_null("Center")
+	if host == null:
+		return
+	var par := panel.get_parent()
+	if enable and par == host:
+		var sc := ScrollContainer.new()
+		sc.name = "PortraitScroll"
+		sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		host.remove_child(panel)
+		host.add_child(sc)
+		sc.add_child(panel)
+	elif (not enable) and par is ScrollContainer:
+		var sc2 := par as ScrollContainer
+		sc2.remove_child(panel)
+		host.add_child(panel)
+		host.remove_child(sc2)
+		sc2.free()
+
+func _portrait_top_align_host(portrait: bool) -> void:
+	# 竖屏把 CenterContainer 换成顶对齐 MarginContainer，避免内容垂悬在正中留下大块空白
+	var host := overlay.get_node_or_null("Center")
+	if host == null:
+		return
+	if portrait and host is CenterContainer:
+		var kids: Array = host.get_children()
+		for c in kids:
+			host.remove_child(c)
+		var idx := host.get_index()
+		overlay.remove_child(host)
+		host.free()
+		var margin := MarginContainer.new()
+		margin.name = "Center"
+		margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		margin.add_theme_constant_override("margin_left", 10)
+		margin.add_theme_constant_override("margin_right", 10)
+		margin.add_theme_constant_override("margin_top", 10)
+		margin.add_theme_constant_override("margin_bottom", 14)
+		overlay.add_child(margin)
+		overlay.move_child(margin, idx)
+		for c in kids:
+			margin.add_child(c)
+	elif (not portrait) and host is MarginContainer:
+		var kids2: Array = host.get_children()
+		for c in kids2:
+			host.remove_child(c)
+		var idx2 := host.get_index()
+		overlay.remove_child(host)
+		host.free()
+		var center := CenterContainer.new()
+		center.name = "Center"
+		center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		overlay.add_child(center)
+		overlay.move_child(center, idx2)
+		for c in kids2:
+			center.add_child(c)
+
+func _portrait_fill_panel_height() -> void:
+	# 竖屏局外页：expand 后 vp 约 960x1737。
+	# 面板接近满宽；面板拉满可用高度；按钮上方用可伸缩 Spacer，把主操作贴到底部。
+	_clear_portrait_spacer()
+	if panel_bg == null:
+		return
+	if not (_window_is_portrait() and _is_menu_state()):
+		panel.custom_minimum_size = Vector2(PANEL_MIN_WIDTH_LAND, 0)
+		panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		panel.clip_contents = false
+		_portrait_scroll_wrap(false)
+		_portrait_top_align_host(false)
+		return
+	_apply_stretch_for_state()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var vp := get_viewport().get_visible_rect().size
+	if vp.x <= 1.0 or vp.y <= 1.0:
+		return
+	# 先换成顶对齐 Margin，再设面板尺寸（依赖 host 边距）
+	_portrait_top_align_host(true)
+	_portrait_scroll_wrap(true)
+	var host := overlay.get_node_or_null("Center")
+	var m_l := 10
+	var m_r := 10
+	var m_t := 12
+	var m_b := 16
+	if host is MarginContainer:
+		m_l = int(host.get_theme_constant("margin_left"))
+		m_r = int(host.get_theme_constant("margin_right"))
+		m_t = int(host.get_theme_constant("margin_top"))
+		m_b = int(host.get_theme_constant("margin_bottom"))
+	var max_panel_w := maxf(300.0, vp.x - float(m_l + m_r))
+	# 面板至少占满可视高度；内容更高时（如 600x640 的配卡、收藏）由 ScrollContainer 滚动
+	var avail_h := maxf(200.0, vp.y - float(m_t + m_b))
+	panel.custom_minimum_size = Vector2(max_panel_w, avail_h)
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	if host:
+		host.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	panel.clip_contents = false
+	# 加大现有内容之间的间距，不用填充卡片
+	panel.add_theme_constant_override("separation", 18 if panel_compact else 30)
+	if extra_box:
+		extra_box.add_theme_constant_override("separation", 14 if panel_compact else 22)
+	await get_tree().process_frame
+	if state == State.HOME:
+		await _portrait_distribute_home_space()
+	elif button_row != null and button_row.get_parent() == panel:
+		# 配卡、收藏：内容本身较多，剩余高度放在按钮上方，按钮靠下
+		var sp2 := _portrait_spacer("Btn")
+		_portrait_pending_sep = float(panel.get_theme_constant("separation"))
+		var btn_idx := button_row.get_index()
+		panel.add_child(sp2)
+		panel.move_child(sp2, btn_idx)
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var free2 := _portrait_avail_height() - _portrait_panel_used_height() - _portrait_pending_separations()
+		if free2 > 4.0:
+			sp2.custom_minimum_size = Vector2(0, floorf(free2))
+	_portrait_cover_bg(vp)
+
+func _maybe_rebuild_menu_for_orientation() -> bool:
+	if _ignore_portrait_rebuild or not _is_menu_state():
+		return false
+	var now := _window_is_portrait()
+	if now == _menu_was_portrait:
+		return false
+	_menu_was_portrait = now
+	_ignore_portrait_rebuild = true
+	match state:
+		State.HOME:
+			_show_home()
+		State.DECK:
+			_show_deck()
+		State.COLLECTION:
+			_show_collection()
+	_ignore_portrait_rebuild = false
+	return true
+
 func _apply_stretch_for_state() -> void:
 	var win := get_window()
-	var want := Window.CONTENT_SCALE_ASPECT_EXPAND if (_is_menu_state() and _window_is_taller_than_base()) else Window.CONTENT_SCALE_ASPECT_KEEP
+	# 竖屏战斗也用 expand：画布变高但不变形，多出的高度给 HUD 和摇杆
+	var want := Window.CONTENT_SCALE_ASPECT_KEEP
+	if _window_is_portrait() or (_is_menu_state() and _window_is_taller_than_base()):
+		want = Window.CONTENT_SCALE_ASPECT_EXPAND
 	if win.content_scale_aspect != want:
 		win.content_scale_aspect = want
 
@@ -2008,6 +2461,9 @@ func _apply_menu_zoom() -> void:
 		_reset_menu_zoom()
 		return
 	_reset_menu_zoom()
+	# 第 9 轮：竖屏已单独排版并拉高面板，不再做横屏那套等比 scale，避免左右裁切
+	if _window_is_portrait():
+		return
 	if not _window_is_taller_than_base():
 		return
 	var vp := get_viewport().get_visible_rect().size
@@ -2039,12 +2495,120 @@ func _sync_panel_bg() -> void:
 		return
 	await get_tree().process_frame
 	await get_tree().process_frame
+	if _maybe_rebuild_menu_for_orientation():
+		return
+	_apply_menu_chrome_for_window()
 	panel_bg.visible = overlay.visible
 	_reset_menu_zoom()
-	var pad := Vector2(34, 14) if panel_compact else Vector2(34, 26)
-	panel_bg.position = panel.global_position - pad
-	panel_bg.size = panel.size + pad * 2.0
+	await _portrait_fill_panel_height()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if _window_is_portrait() and _is_menu_state():
+		# 竖屏：衬底已在 fill 里铺满；给内容面板加内边距感，不再用小灰底框
+		pass
+	else:
+		var pad := Vector2(34, 14) if panel_compact else Vector2(34, 26)
+		panel_bg.position = panel.global_position - pad
+		panel_bg.size = panel.size + pad * 2.0
 	_apply_menu_zoom()
+
+# —— 第 9 轮：虚拟摇杆（仅触屏 / 曾出现触屏事件时显示；键盘 WASD 仍可用）——
+func _build_joystick() -> void:
+	var hud: CanvasLayer = get_node("HUD")
+	joy_root = Control.new()
+	joy_root.name = "VirtualJoystick"
+	joy_root.visible = false
+	joy_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	joy_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	joy_root.z_index = 30
+	hud.add_child(joy_root)
+	joy_base = _make_joy_disc(JOY_RADIUS, Color(0.12, 0.12, 0.16, 0.42), Color(1, 1, 1, 0.38))
+	joy_knob = _make_joy_disc(JOY_KNOB_RADIUS, Color(0.9, 0.9, 0.94, 0.72), Color(1, 1, 1, 0.55))
+	joy_root.add_child(joy_base)
+	joy_root.add_child(joy_knob)
+	_layout_joystick()
+
+func _make_joy_disc(radius: float, fill: Color, border: Color) -> Panel:
+	var p := Panel.new()
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.custom_minimum_size = Vector2(radius * 2.0, radius * 2.0)
+	p.size = p.custom_minimum_size
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = fill
+	sb.border_color = border
+	sb.set_border_width_all(3)
+	sb.set_corner_radius_all(int(radius))
+	p.add_theme_stylebox_override("panel", sb)
+	return p
+
+func _view_size() -> Vector2:
+	var vs := get_viewport().get_visible_rect().size
+	if vs.x <= 1.0 or vs.y <= 1.0:
+		return canvas_size
+	return vs
+
+func _portrait_combat_layout() -> bool:
+	return _window_is_portrait() and not _is_menu_state()
+
+func _layout_joystick() -> void:
+	if joy_base == null or joy_knob == null:
+		return
+	if _portrait_combat_layout():
+		# 竖屏战斗：摇杆放在竞技场下方的空区，靠下、偏左，拇指容易够到，也不挡角色和怪物
+		var vp := _view_size()
+		var r := JOY_RADIUS * 1.25
+		joy_origin = Vector2(JOY_PAD + r + 30.0, vp.y - JOY_PAD - r - 60.0)
+	else:
+		joy_origin = Vector2(JOY_PAD + JOY_RADIUS, canvas_size.y - JOY_PAD - JOY_RADIUS)
+	joy_base.position = joy_origin - Vector2(JOY_RADIUS, JOY_RADIUS)
+	joy_knob.position = joy_origin - Vector2(JOY_KNOB_RADIUS, JOY_KNOB_RADIUS)
+
+func _should_show_joystick() -> bool:
+	if state != State.PLAYING:
+		return false
+	if DisplayServer.is_touchscreen_available():
+		return true
+	if OS.has_feature("mobile"):
+		return true
+	if OS.has_feature("web") and (_window_is_portrait() or _touch_input_seen):
+		return true
+	return _touch_input_seen
+
+func _update_joystick_visibility() -> void:
+	if joy_root == null:
+		return
+	var want := _should_show_joystick()
+	joy_root.visible = want
+	if want:
+		_layout_joystick()
+	else:
+		_reset_joystick()
+
+func _joy_hit(pos: Vector2) -> bool:
+	# 左下角大热区，避免字母盒/缩放后点不准
+	if _portrait_combat_layout():
+		# 只在竞技场下方的空区响应，竞技场内的触摸不触发摇杆
+		var vp := _view_size()
+		return pos.y >= canvas_size.y + 8.0 and pos.y <= vp.y and pos.x <= vp.x * 0.7
+	if pos.x <= canvas_size.x * 0.5 and pos.y >= canvas_size.y * 0.55:
+		return true
+	return pos.distance_to(joy_origin) <= JOY_RADIUS * 1.8
+
+func _joy_set_from_pos(pos: Vector2) -> void:
+	var delta := pos - joy_origin
+	var max_len := JOY_RADIUS - 4.0
+	if delta.length() > max_len:
+		delta = delta.normalized() * max_len
+	joy_knob.position = joy_origin + delta - Vector2(JOY_KNOB_RADIUS, JOY_KNOB_RADIUS)
+	joy_vector = delta / max_len
+	if joy_vector.length() > 0.001:
+		joy_vector = joy_vector.normalized() * clampf(joy_vector.length(), 0.0, 1.0)
+
+func _reset_joystick() -> void:
+	joy_touch_index = -1
+	joy_vector = Vector2.ZERO
+	if joy_knob != null and joy_origin != Vector2.ZERO:
+		joy_knob.position = joy_origin - Vector2(JOY_KNOB_RADIUS, JOY_KNOB_RADIUS)
 
 # 当前属性 → 选了这个强化之后的属性（只用于显示）
 func _upgrade_preview(u: Dictionary) -> String:
@@ -2075,6 +2639,8 @@ func _num(x: float) -> String:
 	return "%.1f" % x
 
 func _show_upgrade() -> void:
+	_reset_joystick()
+	_update_joystick_visibility()
 	current_choices = pick_choices()
 	_set_menu_backdrop(false)
 	overlay.visible = true
@@ -2191,6 +2757,8 @@ func _fmt_time(t: float) -> String:
 	return "%d 分 %02d 秒" % [s / 60, s % 60] if s >= 60 else "%d 秒" % s
 
 func _show_end(win: bool) -> void:
+	_reset_joystick()
+	_update_joystick_visibility()
 	_set_menu_backdrop(false)
 	overlay.visible = true
 	_panel_colors(Color(0.55, 0.38, 0.08) if win else Color(0.6, 0.15, 0.12))
