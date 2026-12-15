@@ -211,10 +211,56 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif (k == KEY_ENTER or k == KEY_SPACE or k == KEY_KP_ENTER) and (state == State.HOME or state == State.DECK or state == State.COLLECTION or state == State.GAMEOVER or state == State.VICTORY):
 			_on_primary_pressed()
 
+# —— 第 9 轮追加：竖屏战斗跟随镜头 ——
+# 竖屏（含 600x640 窄窗口）战斗不再把整张横版竞技场按宽度缩在上方，而是等比放大地图，
+# 让 HUD 下方的画面被地图铺满，镜头跟随角色，并夹在地图范围内，不露出地图外的黑边。
+# 横屏战斗保持原来的整张地图显示（缩放 1、不跟随）。
+var _cam_follow: bool = false
+var _cam_scale: float = 1.0
+var _cam_pos: Vector2 = Vector2.ZERO   # 镜头左上角对应的竞技场坐标（竞技场坐标从 HUD 下方开始）
+
+func _update_portrait_camera() -> void:
+	_cam_follow = false
+	_cam_scale = 1.0
+	_cam_pos = Vector2.ZERO
+	if not _portrait_combat_layout() or player.is_empty():
+		return
+	var vp := _view_size()
+	var area := Vector2(vp.x, vp.y - hud_height)
+	if area.x <= 1.0 or area.y <= 1.0 or arena_size.x <= 1.0 or arena_size.y <= 1.0:
+		return
+	var s := maxf(area.x / arena_size.x, area.y / arena_size.y)
+	var vis := area / s
+	var target: Vector2 = player.pos - vis * 0.5
+	target.x = clampf(target.x, 0.0, maxf(0.0, arena_size.x - vis.x))
+	target.y = clampf(target.y, 0.0, maxf(0.0, arena_size.y - vis.y))
+	_cam_follow = true
+	_cam_scale = s
+	_cam_pos = target
+
+func _world_base_transform() -> void:
+	if _cam_follow:
+		draw_set_transform(Vector2(-_cam_pos.x * _cam_scale, hud_height - _cam_pos.y * _cam_scale), 0.0, Vector2(_cam_scale, _cam_scale))
+	else:
+		draw_set_transform(Vector2(0, hud_height), 0.0, Vector2.ONE)
+
+func _world_flip_transform(x: float) -> void:
+	# 以竞技场横坐标 x 为轴左右翻转
+	if _cam_follow:
+		draw_set_transform(Vector2((2.0 * x - _cam_pos.x) * _cam_scale, hud_height - _cam_pos.y * _cam_scale), 0.0, Vector2(-_cam_scale, _cam_scale))
+	else:
+		draw_set_transform(Vector2(x * 2.0, hud_height), 0.0, Vector2(-1, 1))
+
+func _world_to_screen(p: Vector2) -> Vector2:
+	if _cam_follow:
+		return (p - _cam_pos) * _cam_scale + Vector2(0, hud_height)
+	return p + Vector2(0, hud_height)
+
 func _draw() -> void:
 	# 背景（HUD 后面）
 	draw_rect(Rect2(Vector2.ZERO, _view_size()), Color(0.06, 0.05, 0.07), true)
-	draw_set_transform(Vector2(0, hud_height), 0.0, Vector2.ONE)
+	_update_portrait_camera()
+	_world_base_transform()
 	_draw_floor()
 	if player.is_empty():
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
@@ -268,10 +314,10 @@ func _draw() -> void:
 		var rect := Rect2(e.pos - sz * 0.5 + Vector2(0, bob - 4.0), sz)
 		rect.position = rect.position.floor()
 		if flip < 0.0:
-			draw_set_transform(Vector2(e.pos.x * 2.0, hud_height), 0.0, Vector2(-1, 1))
+			_world_flip_transform(e.pos.x)
 		draw_texture_rect(tex, rect, false, col)
 		if flip < 0.0:
-			draw_set_transform(Vector2(0, hud_height), 0.0, Vector2.ONE)
+			_world_base_transform()
 		if e.is_boss or e.hp < e.max_hp:
 			var w: float = 110.0 if e.is_boss else maxf(e.radius * 2.0, 36.0)
 			var y: float = e.pos.y - sz.y * 0.5 - 14.0
@@ -313,10 +359,10 @@ func _draw() -> void:
 		var prect := Rect2(player.pos - psz * 0.5 + Vector2(0, -4), psz)
 		prect.position = prect.position.floor()
 		if pflip < 0.0:
-			draw_set_transform(Vector2(player.pos.x * 2.0, hud_height), 0.0, Vector2(-1, 1))
+			_world_flip_transform(player.pos.x)
 		draw_texture_rect(ptex, prect, false, pcol)
 		if pflip < 0.0:
-			draw_set_transform(Vector2(0, hud_height), 0.0, Vector2.ONE)
+			_world_base_transform()
 	# effects
 	for fx in effects:
 		match str(fx.type):
@@ -339,10 +385,10 @@ func _draw() -> void:
 					draw_line(a1, a2, Color(1, 0.9, 0.45, 1.0 - prog), 3.0)
 			"muzzle":
 				var prog2: float = 1.0 - fx.time / fx.max_time
-				draw_set_transform(fx.pos + Vector2(0, hud_height), fx.angle, Vector2.ONE)
+				draw_set_transform(_world_to_screen(fx.pos), fx.angle, Vector2(_cam_scale, _cam_scale))
 				var L: float = 18.0 * (1.0 - prog2 * 0.5)
 				draw_colored_polygon(PackedVector2Array([Vector2(0, -6), Vector2(L, 0), Vector2(0, 6), Vector2(5, 0)]), Color(1, 0.95, 0.6, 1.0 - prog2))
-				draw_set_transform(Vector2(0, hud_height), 0.0, Vector2.ONE)
+				_world_base_transform()
 			"death":
 				var prog3: float = 1.0 - fx.time / fx.max_time
 				var fade: float = 1.0 - prog3
@@ -369,6 +415,11 @@ func _draw() -> void:
 		draw_rect(Rect2(2, 2, arena_size.x - 4, arena_size.y - 4), Color(1, 0.15, 0.1, pulse), false, 4.0)
 	# 楼层提示横幅
 	if not banner.is_empty() and state == State.PLAYING:
+		if _cam_follow:
+			# 竖屏跟随镜头下，横幅按屏幕坐标画在可见区域中间，不随镜头移出画面
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+			var vp_b := _view_size()
+			draw_set_transform(Vector2(vp_b.x * 0.5 - arena_size.x * 0.5, hud_height + (vp_b.y - hud_height) * 0.12), 0.0, Vector2.ONE)
 		_draw_banner()
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
@@ -476,10 +527,9 @@ func _draw_marker(pos: Vector2, radius: float, col: Color) -> void:
 		pts.append(pos + Vector2(cos(a) * rx, sin(a) * ry + radius * 0.55))
 	# 用缩放的圆画椭圆阴影。draw_colored_polygon 在部分显卡 / 浏览器上会把阴影拉成拖尾状的三角，
 	# 之前的截图里角色身后的深色三角就是这个原因。
-	var base_t := Vector2(0, hud_height)
-	draw_set_transform(base_t + pos + Vector2(0, radius * 0.55), 0.0, Vector2(1.0, ry / rx))
+	draw_set_transform(_world_to_screen(pos + Vector2(0, radius * 0.55)), 0.0, Vector2(_cam_scale, _cam_scale * ry / rx))
 	draw_circle(Vector2.ZERO, rx, Color(0, 0, 0, 0.28))
-	draw_set_transform(base_t, 0.0, Vector2.ONE)
+	_world_base_transform()
 	var ring := pts.duplicate()
 	ring.append(pts[0])
 	draw_polyline(ring, Color(col, 0.9), 2.5)
