@@ -2550,9 +2550,16 @@ func _view_size() -> Vector2:
 func _portrait_combat_layout() -> bool:
 	return _window_is_portrait() and not _is_menu_state()
 
-func _layout_joystick() -> void:
+var _joy_layout_key: String = ""   # 上次布局时的画布尺寸与朝向；没变就不重排，避免按住时摇杆头被拉回中心
+
+func _layout_joystick(force: bool = false) -> void:
 	if joy_base == null or joy_knob == null:
 		return
+	# 只在画布尺寸或朝向变化时重算位置
+	var key := "%s|%s" % [str(_view_size()), str(_portrait_combat_layout())]
+	if not force and key == _joy_layout_key and joy_origin != Vector2.ZERO:
+		return
+	_joy_layout_key = key
 	if _portrait_combat_layout():
 		# 竖屏战斗：摇杆放在竞技场下方的空区，靠下、偏左，拇指容易够到，也不挡角色和怪物
 		var vp := _view_size()
@@ -2561,7 +2568,12 @@ func _layout_joystick() -> void:
 	else:
 		joy_origin = Vector2(JOY_PAD + JOY_RADIUS, canvas_size.y - JOY_PAD - JOY_RADIUS)
 	joy_base.position = joy_origin - Vector2(JOY_RADIUS, JOY_RADIUS)
-	joy_knob.position = joy_origin - Vector2(JOY_KNOB_RADIUS, JOY_KNOB_RADIUS)
+	# 重排后若仍在按住，按当前 joy_vector 恢复摇杆头偏移；否则回到中心
+	if joy_touch_index >= 0:
+		var knob_delta := joy_vector * (JOY_RADIUS - 4.0)
+		joy_knob.position = joy_origin + knob_delta - Vector2(JOY_KNOB_RADIUS, JOY_KNOB_RADIUS)
+	else:
+		joy_knob.position = joy_origin - Vector2(JOY_KNOB_RADIUS, JOY_KNOB_RADIUS)
 
 func _should_show_joystick() -> bool:
 	if state != State.PLAYING:
