@@ -37,5 +37,24 @@
     "tint": "#ffffff",
     "markerColor": "#c066ff",
     "label": "重甲怪"
+  },
+  "ranged": {
+    "name": "远程怪",
+    "radius": 14,
+    "hp": 25,
+    "moveSpeed": 100,
+    "contactDamage": 10,
+    "contactInterval": 1,
+    "aggroRange": 180,
+    "projectileDamage": 22,
+    "projectileSpeed": 300,
+    "projectileRadius": 5,
+    "attackInterval": 1,
+    "sprite": "res://assets/tiny/tile_0122.png",
+    "spriteScale": 3,
+    "tint": "#ffffff",
+    "markerColor": "#3ec6ff",
+    "label": "远程怪",
+    "ai": "ranged"
   }
 }

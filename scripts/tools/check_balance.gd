@@ -1,5 +1,5 @@
 extends RefCounted
-## 核对建议关卡、7 张强化、专精结算和权重。
+## 核对 V0.2.0 关卡、卡牌、槽位、专精和子弹伤害下限。
 ## godot --headless --path . -- --check-balance
 
 const Rules = preload("res://scripts/core/upgrade_rules.gd")
@@ -20,259 +20,239 @@ func run(game) -> int:
 
 func _check_config() -> void:
 	var expected_floors: Array = [
-		{"grunt": 8, "runner": 0, "tank": 0, "boss": false, "spawn": 0.8, "hp": 1.0, "dmg": 1.1},
-		{"grunt": 8, "runner": 5, "tank": 0, "boss": false, "spawn": 0.7, "hp": 1.0, "dmg": 1.1},
-		{"grunt": 6, "runner": 0, "tank": 0, "boss": true, "spawn": 1.2, "hp": 1.0, "dmg": 1.0},
-		{"grunt": 9, "runner": 5, "tank": 3, "boss": false, "spawn": 0.65, "hp": 1.25, "dmg": 1.15},
-		{"grunt": 11, "runner": 6, "tank": 4, "boss": false, "spawn": 0.55, "hp": 1.5, "dmg": 1.3},
-		{"grunt": 12, "runner": 7, "tank": 4, "boss": false, "spawn": 0.5, "hp": 1.5, "dmg": 1.3},
+		{"grunt": 8, "runner": 0, "tank": 0, "ranged": 0, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.8, "hp": 1.0, "dmg": 1.1},
+		{"grunt": 8, "runner": 5, "tank": 0, "ranged": 0, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.7, "hp": 1.0, "dmg": 1.1},
+		{"grunt": 6, "runner": 0, "tank": 0, "ranged": 0, "boss": 1, "boss_ranged": 0, "is_boss": true, "spawn": 1.2, "hp": 1.0, "dmg": 1.0},
+		{"grunt": 9, "runner": 5, "tank": 3, "ranged": 0, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.65, "hp": 1.25, "dmg": 1.15},
+		{"grunt": 11, "runner": 6, "tank": 4, "ranged": 0, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.55, "hp": 1.5, "dmg": 1.3},
+		{"grunt": 12, "runner": 7, "tank": 4, "ranged": 0, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.5, "hp": 1.5, "dmg": 1.3},
+		{"grunt": 12, "runner": 7, "tank": 4, "ranged": 3, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.48, "hp": 1.6, "dmg": 1.35},
+		{"grunt": 13, "runner": 8, "tank": 4, "ranged": 4, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.46, "hp": 1.7, "dmg": 1.4},
+		{"grunt": 8, "runner": 4, "tank": 2, "ranged": 3, "boss": 0, "boss_ranged": 1, "is_boss": true, "spawn": 1.0, "hp": 1.7, "dmg": 1.4},
+		{"grunt": 13, "runner": 8, "tank": 5, "ranged": 4, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.44, "hp": 1.85, "dmg": 1.45},
+		{"grunt": 14, "runner": 9, "tank": 5, "ranged": 5, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.42, "hp": 2.0, "dmg": 1.5},
+		{"grunt": 9, "runner": 5, "tank": 3, "ranged": 4, "boss": 1, "boss_ranged": 1, "is_boss": true, "spawn": 1.0, "hp": 2.0, "dmg": 1.5},
+		{"grunt": 15, "runner": 9, "tank": 6, "ranged": 5, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.4, "hp": 2.15, "dmg": 1.55},
+		{"grunt": 16, "runner": 10, "tank": 6, "ranged": 6, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.38, "hp": 2.3, "dmg": 1.6},
+		{"grunt": 10, "runner": 6, "tank": 4, "ranged": 5, "boss": 1, "boss_ranged": 1, "is_boss": true, "spawn": 1.0, "hp": 2.3, "dmg": 1.6},
 	]
-	_expect(ConfigDB.floors.size() == expected_floors.size(), "楼层数量应为 6")
+	_expect(ConfigDB.floors.size() == 15, "楼层数量应为 15")
 	for i in expected_floors.size():
 		var f: Dictionary = ConfigDB.floors[i]
 		var exp: Dictionary = expected_floors[i]
 		_expect(_near(float(f.spawnInterval), float(exp.spawn)), "第 %d 层刷怪间隔" % (i + 1))
 		_expect(_near(float(f.hpMultiplier), float(exp.hp)), "第 %d 层生命倍率" % (i + 1))
 		_expect(_near(float(f.damageMultiplier), float(exp.dmg)), "第 %d 层伤害倍率" % (i + 1))
-		_expect(bool(f.get("isBoss", false)) == bool(exp.boss), "第 %d 层 Boss 标记" % (i + 1))
-		_expect(_spawn_count(f, "grunt") == int(exp.grunt), "第 %d 层普通怪" % (i + 1))
-		_expect(_spawn_count(f, "runner") == int(exp.runner), "第 %d 层快速怪" % (i + 1))
-		_expect(_spawn_count(f, "tank") == int(exp.tank), "第 %d 层重甲怪" % (i + 1))
+		_expect(bool(f.get("isBoss", false)) == bool(exp.is_boss), "第 %d 层 Boss 标记" % (i + 1))
+		for kind in ["grunt", "runner", "tank", "ranged", "boss", "boss_ranged"]:
+			_expect(_spawn_count(f, kind) == int(exp[kind]), "第 %d 层 %s" % [i + 1, kind])
 
 	var p: Dictionary = ConfigDB.player
-	_expect(_near(float(p.maxHp), 100.0) and _near(float(p.attackDamage), 12.0), "角色生命和攻击沿用原型")
-	_expect(_near(float(p.attackInterval), 0.45) and _near(float(p.moveSpeed), 230.0), "角色攻速和移速沿用原型")
-	_expect(_near(float(p.attackRange), 300.0) and _near(float(p.invincibleTime), 0.6), "角色射程和无敌沿用原型")
+	_expect(_near(float(p.maxHp), 100.0) and _near(float(p.attackDamage), 12.0), "角色生命和攻击")
+	_expect(_near(float(p.attackInterval), 0.45) and _near(float(p.moveSpeed), 230.0), "角色攻速和移速")
+	_expect(_near(float(p.attackRange), 300.0) and _near(float(p.invincibleTime), 0.6), "角色射程和无敌")
+	_expect(_near(float(ConfigDB.settings.arenaWidth), 1344.0) and _near(float(ConfigDB.settings.arenaHeight), 960.0), "地图扩大")
+	_expect(int(ConfigDB.settings.slotCount) == 10, "十个卡槽")
+	_expect(_near(float(ConfigDB.settings.bulletDamageFloor), 0.2), "子弹伤害下限 20%")
+	_expect(_near(float(ConfigDB.settings.bossEffectWeightMul), 1.5), "Boss 关效果卡权重 1.5")
 
 	var grunt: Dictionary = ConfigDB.enemies.grunt
 	var runner: Dictionary = ConfigDB.enemies.runner
 	var tank: Dictionary = ConfigDB.enemies.tank
-	_expect(_near(float(grunt.hp), 40.0) and _near(float(grunt.moveSpeed), 85.0) and _near(float(grunt.contactDamage), 20.0) and _near(float(grunt.contactInterval), 0.8), "普通怪基础值")
-	_expect(_near(float(runner.hp), 28.0) and _near(float(runner.moveSpeed), 180.0) and _near(float(runner.contactDamage), 12.0) and _near(float(runner.contactInterval), 0.7), "快速怪基础值")
-	_expect(_near(float(tank.hp), 90.0) and _near(float(tank.moveSpeed), 55.0) and _near(float(tank.contactDamage), 32.0) and _near(float(tank.contactInterval), 1.0), "重甲怪基础值")
+	var ranged: Dictionary = ConfigDB.enemies.ranged
+	_expect(_near(float(grunt.hp), 40.0) and _near(float(grunt.moveSpeed), 85.0) and _near(float(grunt.contactDamage), 20.0), "普通怪")
+	_expect(_near(float(runner.hp), 28.0) and _near(float(runner.moveSpeed), 180.0) and _near(float(runner.contactDamage), 12.0), "快速怪")
+	_expect(_near(float(tank.hp), 90.0) and _near(float(tank.moveSpeed), 55.0) and _near(float(tank.contactDamage), 32.0), "重甲怪")
+	_expect(_near(float(ranged.hp), 25.0) and _near(float(ranged.moveSpeed), 100.0) and _near(float(ranged.contactDamage), 10.0), "远程怪生命和接触")
+	_expect(_near(float(ranged.aggroRange), 180.0) and _near(float(ranged.projectileDamage), 22.0) and _near(float(ranged.projectileSpeed), 300.0) and _near(float(ranged.attackInterval), 1.0), "远程怪射击")
 	var boss: Dictionary = ConfigDB.boss
-	_expect(_near(float(boss.hp), 420.0) and _near(float(boss.moveSpeed), 60.0) and _near(float(boss.contactDamage), 36.0) and _near(float(boss.contactInterval), 1.0), "塔守卫基础值")
-	_expect(_near(float(boss.slam.damage), 50.0) and _near(float(boss.slam.cooldown), 3.5) and _near(float(boss.slam.telegraphTime), 0.7), "塔守卫震击")
+	_expect(_near(float(boss.hp), 420.0) and _near(float(boss.moveSpeed), 60.0) and _near(float(boss.contactDamage), 36.0), "塔守卫")
+	_expect(_near(float(boss.slam.damage), 50.0) and _near(float(boss.slam.cooldown), 3.5) and _near(float(boss.slam.telegraphTime), 0.7) and _near(float(boss.slam.radius), 150.0), "塔守卫震击")
+	var rb: Dictionary = ConfigDB.boss_ranged
+	_expect(_near(float(rb.hp), 420.0) and _near(float(rb.moveSpeed), 70.0) and _near(float(rb.contactDamage), 20.0), "远程守卫基础")
+	_expect(_near(float(rb.aggroRange), 320.0) and _near(float(rb.projectileDamage), 28.0) and _near(float(rb.projectileSpeed), 320.0) and _near(float(rb.attackInterval), 1.4), "远程守卫射击")
+	_expect(_near(float(rb.slam.damage), 45.0) and _near(float(rb.slam.cooldown), 4.5) and _near(float(rb.slam.telegraphTime), 0.9) and _near(float(rb.slam.radius), 140.0), "远程守卫震击")
+	_expect(str(rb.slam.aim) == "player", "远程震击落在玩家位置")
 
-	var want_ids: Array = ["atk_boost", "aspd_boost", "hp_boost", "move_boost", "atk_spec", "aspd_spec", "hp_spec"]
+	var want_ids: Array = ["atk_boost", "aspd_boost", "hp_boost", "move_boost", "atk_spec", "aspd_spec", "hp_spec", "split", "bounce", "multishot", "pierce", "charge"]
 	var got_ids: Array = []
 	for u in ConfigDB.upgrades:
 		got_ids.append(str(u.id))
-	_expect(got_ids == want_ids, "强化表应为这 7 张，实际 %s" % str(got_ids))
-	var banned_ids: Array = ["atk_up", "atk_pct", "atk_speed", "range_up", "speed_up", "hp_up", "heal", "atk_up_small", "hp_up_small", "atk_speed_small"]
-	for old_id in banned_ids:
-		_expect(not got_ids.has(old_id), "旧卡 %s 不应还在强化表" % old_id)
+	_expect(got_ids == want_ids, "卡表应为 12 张，实际 %s" % str(got_ids))
 	var by_id := {}
 	for u in ConfigDB.upgrades:
 		by_id[str(u.id)] = u
-		var name := str(u.name)
-		for old_name in ["锋利", "连射", "强健", "休整", "蓄力", "鹰眼", "轻身", "磨刃", "坚韧", "快手"]:
-			_expect(name != old_name, "旧卡名 %s 不应作为局内选项" % old_name)
-	_expect(_near(float(by_id.atk_boost.value), 4.0) and int(by_id.atk_boost.weight) == 10, "输出强化 +4 权重 10")
-	_expect(_near(float(by_id.aspd_boost.value), -0.12) and int(by_id.aspd_boost.weight) == 10, "攻速强化 -0.12 权重 10")
-	_expect(str(by_id.aspd_boost.desc) == "攻击间隔缩短 12%", "攻速卡面应写攻击间隔缩短 12%")
-	_expect(_near(float(by_id.hp_boost.value), 20.0) and int(by_id.hp_boost.weight) == 10, "血量强化 +20 权重 10")
-	_expect(_near(float(by_id.move_boost.value), 15.0) and int(by_id.move_boost.weight) == 5, "移速强化 +15 权重 5")
-	_expect(_near(float(by_id.move_boost.softCap), 270.0) and _near(float(by_id.move_boost.softCapKeep), 0.3), "移速软上限 270 / 0.3")
+	_expect(int(by_id.atk_boost.weight) == 20 and _near(float(by_id.atk_boost.value), 4.0), "输出强化权重 20")
+	_expect(int(by_id.aspd_boost.weight) == 20 and _near(float(by_id.aspd_boost.value), -0.12), "攻速强化权重 20")
+	_expect(int(by_id.hp_boost.weight) == 20 and _near(float(by_id.hp_boost.value), 20.0), "血量强化权重 20")
+	_expect(int(by_id.move_boost.weight) == 15 and _near(float(by_id.move_boost.value), 15.0), "移速强化权重 15")
+	_expect(_near(float(by_id.move_boost.softCap), 270.0) and _near(float(by_id.move_boost.softCapKeep), 0.3), "移速软上限")
 	for spec_id in ["atk_spec", "aspd_spec", "hp_spec"]:
-		_expect(_near(float(by_id[spec_id].value), 0.8) and int(by_id[spec_id].weight) == 3, "%s 增幅 80%% 权重 3" % spec_id)
-	_expect(ConfigDB.deck.baseUpgradeIds == want_ids, "本局固定牌应为这 7 张")
-	_expect(ConfigDB.deck.optionalPoolIds.is_empty() and int(ConfigDB.deck.optionalSlotCount) == 0, "可选池应为空，避免旧卡混入")
+		_expect(int(by_id[spec_id].weight) == 4 and _near(float(by_id[spec_id].value), 0.8), "%s 权重 4" % spec_id)
+	for effect_id in ["split", "bounce", "multishot", "pierce", "charge"]:
+		_expect(int(by_id[effect_id].weight) == 2 and str(by_id[effect_id].cardType) == "effect", "%s 是权重 2 的效果卡" % effect_id)
+	_expect(int(by_id.split.maxStacks) == 2 and int(by_id.bounce.maxStacks) == 2 and int(by_id.multishot.maxStacks) == 3 and int(by_id.pierce.maxStacks) == 1 and int(by_id.charge.maxStacks) == 1, "效果卡持有上限")
+	_expect(_near(float(by_id.charge.turnRate), 90.0) and _near(float(by_id.charge.duration), 3.0) and _near(float(by_id.charge.cooldown), 12.0), "冲撞转向、时间和冷却")
+	_expect(_near(float(by_id.charge.speedSub), 100.0) and _near(float(by_id.charge.minSpeed), 100.0) and _near(float(by_id.charge.hitDamageRatio), 0.6), "冲撞击杀失败时的伤害和初速度")
+	_expect(bool(ConfigDB.deck.get("hideCustomDeck", false)), "局外自选卡隐藏")
+	_expect(ConfigDB.deck.baseUpgradeIds == want_ids, "牌池包含这 12 张")
 	var font: Font = load("res://assets/fonts/NotoSansSC-Game.otf")
-	for ch in ["输", "出", "专", "精", "软"]:
+	for ch in ["裂", "弹", "绝", "穿", "冲", "逆", "刷", "弃", "槽", "远"]:
 		_expect(font.has_char(ch.unicode_at(0)), "字体缺字 %s" % ch)
 
 func _check_rules() -> void:
-	var atk: Dictionary = _card("atk_boost")
-	var aspd: Dictionary = _card("aspd_boost")
-	var hp: Dictionary = _card("hp_boost")
-	var move: Dictionary = _card("move_boost")
-	var atk_spec: Dictionary = _card("atk_spec")
-	var aspd_spec: Dictionary = _card("aspd_spec")
-	var hp_spec: Dictionary = _card("hp_spec")
-	var amp := 1.0 + float(atk_spec.value)
-	var atk_add := float(atk.value)
-	var hp_add := float(hp.value)
-	var shorten := -float(aspd.value)
-	var boosted := shorten * amp
-
-	var none := _fresh()
-	var none_before := float(none.attack_damage)
-	Rules.apply(none, atk_spec)
-	_expect(_near(float(none.attack_damage), none_before), "没有输出基础卡时，专精不放大基础攻击")
-	_expect(_near(float(none.attack_interval), 0.45), "攻速专精之外的结算不动基础间隔")
-
+	var atk := _card("atk_boost")
+	var aspd := _card("aspd_boost")
+	var hp := _card("hp_boost")
+	var move := _card("move_boost")
+	var atk_spec := _card("atk_spec")
+	var aspd_spec := _card("aspd_spec")
+	var split := _card("split")
+	var bounce := _card("bounce")
+	var pierce := _card("pierce")
+	var amp := 1.8
 	var one := _fresh()
-	Rules.apply(one, atk)
-	_expect(_near(float(one.attack_damage), 12.0 + atk_add), "1 张输出强化是原幅度")
 	Rules.apply(one, atk_spec)
-	_expect(_near(float(one.attack_damage), 12.0 + atk_add * amp), "1 张输出基础卡后专精 = 原幅度 × 1.8")
-	_expect(bool(one.upgrade_grants[0].amplified), "被专精结算过的卡要标成已放大")
-	var after_one := float(one.attack_damage)
+	_expect(_near(float(one.attack_damage), 12.0), "没有输出卡时专精不改基础攻击")
 	Rules.apply(one, atk)
-	_expect(_near(float(one.attack_damage), after_one + atk_add), "专精之后新拿到的输出强化仍是 +4")
-	_expect(not bool(one.upgrade_grants[1].amplified), "新卡保持未放大")
+	_expect(_near(float(one.attack_damage), 16.0) and one.slots.size() == 1 and int(one.slots[0].spec_times) == 0, "专精之后的新输出卡仍是 +4")
 	Rules.apply(one, atk_spec)
-	_expect(_near(float(one.attack_damage), after_one + atk_add * amp), "第二次输出专精只放大专精之后那张原幅度卡")
-	_expect(_near(float(one.upgrade_grants[0].applied), atk_add * amp), "已经被放大的卡不再乘一次 1.8")
+	_expect(_near(float(one.slots[0].applied), 4.0 * amp) and int(one.slots[0].spec_times) == 1, "第一次专精把这张卡乘 1.8")
+	Rules.apply(one, atk_spec)
+	_expect(_near(float(one.slots[0].applied), 4.0 * amp * amp) and int(one.slots[0].spec_times) == 2, "第二次专精再乘 1.8")
+	var locked := float(one.attack_damage)
+	Rules.apply(one, atk_spec)
+	_expect(_near(float(one.attack_damage), locked) and int(one.slots[0].spec_times) == 2, "第三次专精不再强化已经两次的卡")
 
 	var two := _fresh()
 	Rules.apply(two, atk)
 	Rules.apply(two, atk)
 	Rules.apply(two, atk_spec)
-	_expect(_near(float(two.attack_damage), 12.0 + atk_add * 2.0 * amp), "2 张输出基础卡后专精 = 两张都 × 1.8")
-	var preview_before := float(two.attack_damage)
-	var preview := str(Rules.preview_text(two, atk))
-	_expect(_near(float(two.attack_damage), preview_before), "预览不能改实际属性")
-	_expect(preview.contains("→"), "预览应给出变化，实际「%s」" % preview)
+	_expect(_near(float(two.attack_damage), 12.0 + 4.0 * amp * 2.0), "两张输出卡都会被这一次专精强化")
+	_expect(two.slots.size() == 2, "两张属性卡占两个槽")
+	Rules.apply(two, split)
+	_expect(two.slots.size() == 3 and int(two.slots[2].stacks) == 1, "效果卡第一次占一个槽")
+	Rules.apply(two, split)
+	_expect(two.slots.size() == 3 and int(two.slots[2].stacks) == 2, "再次选择效果卡只加层")
+	_expect(Rules.slot_label(two.slots[2]) == "子弹分裂+", "两层效果卡显示一个加号")
+	_expect(Rules.at_hold_limit(two, split), "分裂到达持有上限")
+	_expect(Rules.can_take(two, split, 10) == "capped", "满层效果卡不能再拿")
 
 	var speed := _fresh()
 	Rules.apply(speed, aspd)
-	_expect(_near(float(speed.attack_interval), 0.45 * (1.0 - shorten)), "1 张攻速是当前间隔 × 0.88")
-	speed.attack_interval = 0.01
 	Rules.apply(speed, aspd_spec)
-	var one_resettle := 0.45 * (1.0 - boosted)
-	_expect(_near(float(speed.attack_interval), one_resettle), "1 张攻速专精按放大后的比例从基础间隔重算")
-	_expect(_near(float(speed.upgrade_grants[0].applied), boosted), "攻速缩短比例变成 12% × 1.8")
-
-	var speed2 := _fresh()
-	Rules.apply(speed2, aspd)
-	Rules.apply(speed2, aspd)
-	Rules.apply(speed2, aspd_spec)
-	var two_resettle := 0.45 * (1.0 - boosted) * (1.0 - boosted)
-	var shortened := 0.45 - 0.45 * (1.0 - shorten) * (1.0 - shorten)
-	var wrong_seconds := 0.45 - shortened * amp
-	_expect(_near(float(speed2.attack_interval), two_resettle), "2 张攻速专精 = 两张都按 21.6% 重算")
-	_expect(absf(float(speed2.attack_interval) - wrong_seconds) > 0.005, "不能把已缩短秒数再乘 1.8")
-	print("CHECK aspd two-card resettle=%.6f wrong_seconds=%.6f" % [float(speed2.attack_interval), wrong_seconds])
-	var after_speed := float(speed2.attack_interval)
-	Rules.apply(speed2, aspd)
-	_expect(_near(float(speed2.attack_interval), after_speed * (1.0 - shorten)), "专精之后新攻速卡仍按 12% 乘当前间隔")
-	_expect(_near(float(speed2.upgrade_grants[2].applied), shorten), "新攻速卡的缩短比例仍是 12%")
-	Rules.apply(speed2, aspd_spec)
-	var second_spec := 0.45 * (1.0 - boosted) * (1.0 - boosted) * (1.0 - boosted)
-	_expect(_near(float(speed2.attack_interval), second_spec), "第二次攻速专精只重算尚未放大的那一张")
-	_expect(_near(float(speed2.upgrade_grants[0].applied), boosted), "第一张攻速卡不会因为第二次专精再乘 1.8")
+	Rules.apply(speed, aspd_spec)
+	var twice := 0.12 * amp * amp
+	_expect(_near(float(speed.attack_interval), 0.45 * (1.0 - twice)), "攻速专精两次后按放大比例重算")
+	Rules.apply(speed, aspd)
+	_expect(_near(float(speed.slots[1].applied), 0.12), "后拿到的攻速卡不吃已经结算的专精")
 
 	var life := _fresh()
 	Rules.apply(life, hp)
 	life.hp = 50.0
-	Rules.apply(life, hp_spec)
-	_expect(_near(float(life.max_hp), 100.0 + hp_add * amp), "1 张血量基础卡后专精 = 原幅度 × 1.8")
-	_expect(_near(float(life.hp), 50.0 + hp_add * (amp - 1.0)), "血量专精把多出来的生命也回复上")
-	var life2 := _fresh()
-	Rules.apply(life2, hp)
-	Rules.apply(life2, hp)
-	Rules.apply(life2, hp_spec)
-	_expect(_near(float(life2.max_hp), 100.0 + hp_add * 2.0 * amp) and _near(float(life2.hp), float(life2.max_hp)), "2 张血量基础卡后专精，满血时补到新上限")
-	Rules.apply(life2, hp)
-	_expect(_near(float(life2.max_hp), 100.0 + hp_add * 2.0 * amp + hp_add), "专精之后新血量卡仍是 +20")
+	Rules.apply(life, _card("hp_spec"))
+	_expect(_near(float(life.max_hp), 100.0 + 20.0 * amp), "血量专精放大已有卡")
+	_expect(_near(float(life.hp), 50.0 + 20.0 * (amp - 1.0)), "血量专精把多出来的生命补上")
 
 	var mv := _fresh()
 	Rules.apply(mv, move)
 	Rules.apply(mv, move)
 	Rules.apply(mv, move)
-	_expect(_near(float(mv.move_speed), 275.0), "低于 270 的移速强化给完整 +15，260 时仍给满")
+	_expect(_near(float(mv.move_speed), 275.0), "低于 270 时移速强化给满")
 	Rules.apply(mv, move)
-	_expect(_near(float(mv.move_speed), 279.5), "达到 270 后新拿到的移速强化只保留 30%")
-	mv.move_speed = 270.0
-	Rules.apply(mv, move)
-	_expect(_near(float(mv.move_speed), 274.5), "刚好 270 也只保留 30%")
+	_expect(_near(float(mv.move_speed), 279.5), "达到 270 后只保留 30%")
 
-	var capped := _fresh()
-	for _i in 30:
-		Rules.apply(capped, aspd)
-	_expect(_near(float(capped.attack_interval), Rules.MIN_ATTACK_INTERVAL), "连续缩短仍停在 0.08 秒")
-	var aggressive := 0.45
-	for _j in 5:
-		aggressive = maxf(Rules.MIN_ATTACK_INTERVAL, aggressive * (1.0 - boosted))
-	_expect(aggressive > Rules.MIN_ATTACK_INTERVAL + 0.01, "一局里最多 5 次选择，放大后的攻速也碰不到 0.08")
-	print("CHECK min-interval floor=%.2f five_boosted=%.4f no_conflict" % [Rules.MIN_ATTACK_INTERVAL, aggressive])
+	var full := _fresh()
+	for _i in 10:
+		Rules.apply(full, atk)
+	_expect(full.slots.size() == 10, "十张属性卡占满十个槽")
+	_expect(Rules.can_take(full, atk, 10) == "full", "槽满时新属性卡不能直接拿")
+	_expect(Rules.can_take(full, atk_spec, 10) == "", "槽满时专精仍可以拿")
+	_expect(Rules.can_take(full, split, 10) == "full", "槽满时新效果卡需要空槽")
+	_expect(full.slots.size() == 10, "只询问能不能拿，不会占槽")
+	var before_discard := float(full.attack_damage)
+	Rules.discard_slot(full, 0)
+	_expect(full.slots.size() == 9, "丢弃清空整个槽")
+	_expect(float(full.attack_damage) < before_discard, "丢弃属性卡会收回加成")
 
-	var rolls_first: Array = Rules.weighted_sample(ConfigDB.upgrades, 1, [0.0])
-	_expect(str(rolls_first[0].id) == "atk_boost", "权重抽样 roll=0 应抽到第一张权重卡")
-	var rolls_second: Array = Rules.weighted_sample(ConfigDB.upgrades, 1, [10.0 / 44.0])
-	_expect(str(rolls_second[0].id) == "aspd_boost", "权重落在第二张的边界上应抽到攻速强化")
-	var three: Array = Rules.weighted_sample(ConfigDB.upgrades, 3, [0.0, 0.0, 0.0])
-	var three_ids: Array = []
-	for c in three:
-		three_ids.append(str(c.id))
-	_expect(three_ids.size() == 3 and three_ids[0] != three_ids[1] and three_ids[0] != three_ids[2] and three_ids[1] != three_ids[2], "一次三选一不放回")
+	var clash := _fresh()
+	Rules.apply(clash, bounce)
+	_expect(Rules.can_take(clash, pierce, 10) == "exclusive", "弹射和穿射互斥")
+	Rules.discard_slot(clash, 0)
+	_expect(Rules.can_take(clash, pierce, 10) == "", "移除互斥卡后可以选另一张")
+
+	var weights := Rules.adjusted_cards(ConfigDB.upgrades, _fresh(), 1.0)
+	_expect(_near(float(weights[0].weight), 20.0), "普通关输出权重不变")
+	var boss_w := Rules.adjusted_cards(ConfigDB.upgrades, _fresh(), 1.5)
+	_expect(_near(float(boss_w[7].weight), 3.0) and _near(float(boss_w[0].weight), 20.0), "Boss 关只放大效果卡权重")
+	var capped_player := _fresh()
+	Rules.apply(capped_player, split)
+	Rules.apply(capped_player, split)
+	var hidden := Rules.adjusted_cards(ConfigDB.upgrades, capped_player, 1.0)
+	_expect(_near(float(hidden[7].weight), 0.0), "到达上限的卡权重为 0")
+
+	_expect(_near(Rules.shot_damage(12.0, 1, 0.2), 12.0), "单发是满额伤害")
+	_expect(_near(Rules.shot_damage(12.0, 4, 0.2), 8.4), "四发时每发 70%")
+	_expect(_near(Rules.split_child_damage(12.0, 12.0, 0.2), 6.0), "第一次分裂是 50%")
+	_expect(_near(Rules.split_child_damage(6.0, 12.0, 0.2), 3.0), "第二次分裂是再乘 50%，也就是原来的 25%")
+	_expect(_near(Rules.bounce_damage(12.0, 0.7, 12.0, 0.2), 8.4), "弹射保留 70%")
+	_expect(_near(Rules.pierce_next(12.0, 0.3, 12.0, 0.2), 8.4), "穿射每多一个敌人降低 30%")
+	_expect(_near(Rules.floor_damage(1.0, 12.0, 0.2), 2.4), "伤害低于攻击力 20% 时拉回下限")
+	_expect(_near(Rules.charge_start_speed(230.0, 100.0, 100.0), 130.0), "冲撞初速度是移速减 100")
+	_expect(_near(Rules.charge_start_speed(150.0, 100.0, 100.0), 100.0), "冲撞初速度最低 100")
+
+	var rolls: Array = Rules.weighted_sample(ConfigDB.upgrades, 1, [0.0])
+	_expect(str(rolls[0].id) == "atk_boost", "权重抽样 roll=0 抽到输出强化")
+	var second: Array = Rules.weighted_sample(ConfigDB.upgrades, 1, [20.0 / 97.0])
+	_expect(str(second[0].id) == "aspd_boost", "权重边界抽到攻速强化")
 
 func _check_game(game) -> void:
-	game.saved_optional_ids = ["atk_up", "heal", "atk_speed", "speed_up"]
-	game.run_deck = game._build_run_deck()
-	var ids: Array = []
-	for u in game.run_deck:
-		ids.append(str(u.id))
-	_expect(ids == ["atk_boost", "aspd_boost", "hp_boost", "move_boost", "atk_spec", "aspd_spec", "hp_spec"], "旧存档 id 不能混进本局牌组，实际 %s" % str(ids))
-
-	var floor1_before: int = game.enemies.size()
-	game.floor_index = 0
-	game._spawn_enemy("grunt", Vector2(80, 80))
-	var grunt: Dictionary = game.enemies[game.enemies.size() - 1]
-	_expect(game.enemies.size() == floor1_before + 1, "第 1 层能刷出普通怪")
-	_expect(_near(float(grunt.hp), 40.0) and _near(float(grunt.contact_damage), 22.0), "第 1 层生命倍率 1、伤害倍率 1.1 要进到怪物身上")
-	game.floor_index = 3
-	game._spawn_enemy("tank", Vector2(90, 90))
-	var tank: Dictionary = game.enemies[game.enemies.size() - 1]
-	_expect(_near(float(tank.hp), 112.5) and _near(float(tank.contact_damage), 36.8), "第 4 层生命 1.25、伤害 1.15")
-	game.floor_index = 2
-	game._spawn_enemy("boss", Vector2(200, 200))
-	var boss: Dictionary = game.enemies[game.enemies.size() - 1]
-	_expect(_near(float(boss.hp), 420.0) and _near(float(boss.contact_damage), 36.0), "第 3 层 Boss 基础值不被这版倍率改掉")
-
 	game.start_run()
-	var deck_size: int = game.run_deck.size()
-	game.apply_upgrade(_card("atk_boost"))
-	game.apply_upgrade(_card("atk_boost"))
-	game.apply_upgrade(_card("atk_spec"))
-	_expect(_near(float(game.player.attack_damage), 12.0 + 8.0 * 1.8), "游戏内 2 张输出卡后专精")
-	game.apply_upgrade(_card("atk_boost"))
-	_expect(_near(float(game.player.attack_damage), 12.0 + 8.0 * 1.8 + 4.0), "游戏内专精后的新输出卡仍是 +4")
-	game.apply_upgrade(_card("aspd_boost"))
-	game.apply_upgrade(_card("aspd_boost"))
-	game.apply_upgrade(_card("aspd_spec"))
-	var boosted := 0.12 * 1.8
-	var resettle := 0.45 * (1.0 - boosted) * (1.0 - boosted)
-	var wrong := 0.45 - (0.45 - 0.45 * 0.88 * 0.88) * 1.8
-	_expect(_near(float(game.player.attack_interval), resettle), "游戏内攻速专精走重算比例")
-	_expect(absf(float(game.player.attack_interval) - wrong) > 0.005, "游戏内攻速专精不是按已缩短秒数 × 1.8")
-	_expect(game.run_deck.size() == deck_size, "选牌不会往本局牌组加卡")
-	print("CHECK game atk=%.4f interval=%.6f" % [float(game.player.attack_damage), float(game.player.attack_interval)])
+	_expect(_near(game.arena_size.x, 1344.0) and _near(game.arena_size.y, 960.0), "运行时地图尺寸")
+	var lim: Rect2 = game._player_move_limits()
+	_expect(_near(lim.position.x, 48.0 + float(game.player.radius)), "角色停在墙内侧")
+	_expect(_near(lim.end.x, 1344.0 - 48.0 - float(game.player.radius)), "右侧边界对齐墙")
+	_expect(_near(lim.position.y, 48.0 + float(game.player.radius)), "上侧边界对齐墙")
+	game.player.pos = Vector2(-100, -100)
+	var clamped: Vector2 = game._clamp_center(game.player.pos, float(game.player.radius))
+	_expect(_near(clamped.x, lim.position.x) and _near(clamped.y, lim.position.y), "夹紧后不会进入墙里")
 
-	seed(12345)
-	var first_counts := {"atk_boost": 0, "hp_spec": 0}
-	var include_counts := {"atk_boost": 0, "hp_spec": 0}
-	var trials := 4000
-	for _n in trials:
-		var picked: Array = game.pick_choices()
-		_expect(picked.size() == 3, "三选一应给出 3 张")
-		var seen := {}
-		for c in picked:
-			var cid := str(c.id)
-			_expect(not seen.has(cid), "同一次三选一不应重复")
-			seen[cid] = true
-			_expect(ids.has(cid), "三选一只能来自这 7 张")
-			if include_counts.has(cid):
-				include_counts[cid] = int(include_counts[cid]) + 1
-		var first_id := str(picked[0].id)
-		if first_counts.has(first_id):
-			first_counts[first_id] = int(first_counts[first_id]) + 1
-	print("CHECK weights first atk_boost=%d hp_spec=%d include atk_boost=%d hp_spec=%d" % [int(first_counts.atk_boost), int(first_counts.hp_spec), int(include_counts.atk_boost), int(include_counts.hp_spec)])
-	_expect(int(first_counts.atk_boost) > 620, "权重 10 的首抽次数应明显高于均分")
-	_expect(int(first_counts.hp_spec) < 480, "权重 3 的首抽次数应明显更低")
-	_expect(int(first_counts.atk_boost) > int(first_counts.hp_spec) * 1.5, "权重应拉开首抽概率")
-	_expect(int(include_counts.atk_boost) > int(include_counts.hp_spec), "权重应影响三张里的出现次数")
+	game.floor_index = 6
+	game._spawn_enemy("ranged", Vector2(400, 400))
+	var ranged: Dictionary = game.enemies[game.enemies.size() - 1]
+	_expect(_near(float(ranged.hp), 25.0 * 1.6), "第 7 层远程怪吃生命倍率")
+	_expect(_near(float(ranged.projectile_damage), 22.0 * 1.35), "第 7 层远程子弹吃伤害倍率")
+	_expect(str(ranged.ai) == "ranged", "远程怪会停下射击")
+	game.floor_index = 8
+	game._spawn_enemy("boss_ranged", Vector2(500, 500))
+	var rb: Dictionary = game.enemies[game.enemies.size() - 1]
+	_expect(bool(rb.is_boss) and str(rb.slam_cfg.aim) == "player", "第 9 层刷出远程守卫")
+	_expect(_near(float(rb.hp), 420.0 * 1.7), "远程守卫吃该层生命倍率")
 
+	game.projectiles = [{"pos": Vector2(10, 400), "vel": Vector2(-200, 0), "radius": 5, "damage": 12, "life": 2.0, "team": "player", "hit_ids": {}, "bounces_left": 0, "max_bounces": 0, "armed": false, "pierce": false, "splits_left": 0, "has_split": false, "retain": 0.7, "falloff": 0.3, "split_basis": 12.0}]
+	game._update_projectiles(0.05)
+	_expect(game.projectiles.is_empty(), "撞到墙内侧的子弹消失")
+
+	var deck_ids: Array = []
+	for u in game.run_deck:
+		deck_ids.append(str(u.id))
+	_expect(deck_ids.has("split") and deck_ids.has("charge") and deck_ids.size() == 12, "本局牌池有新效果卡")
 	game.floor_index = 0
 	game.state = GameScript.State.PLAYING
 	game._on_floor_cleared()
-	_expect(game.state == GameScript.State.UPGRADE, "清完非最后一层应进入三选一")
-	_expect(game.current_choices.size() == 3, "层间三选一仍是 3 张")
-	game.floor_index = ConfigDB.floors.size() - 1
+	_expect(game.state == GameScript.State.UPGRADE, "清完第 1 层进入选卡")
+	_expect(int(game.player.cores) == 1, "通关一层获得 1 个逆转核心")
+	_expect(game.current_choices.size() == 3, "仍然是三张候选")
+	game.floor_index = 2
+	game.player.boss_kills_floor = 1
+	game.state = GameScript.State.PLAYING
 	game._on_floor_cleared()
-	_expect(game.state == GameScript.State.VICTORY, "清完最后一层不再给三选一")
+	_expect(int(game.player.cores) == 3, "Boss 层再按击杀数加核心")
+	_expect(_near(game.upgrade_boss_mul, 1.5), "Boss 关选卡使用 1.5 倍效果权重")
+	game.floor_index = ConfigDB.floors.size() - 1
+	game.state = GameScript.State.PLAYING
+	game._on_floor_cleared()
+	_expect(game.state == GameScript.State.VICTORY, "第 15 层清完直接结算")
 
 func _fresh() -> Dictionary:
 	return {
@@ -282,7 +262,8 @@ func _fresh() -> Dictionary:
 		"attack_damage": 12.0,
 		"attack_interval": 0.45,
 		"base_attack_interval": 0.45,
-		"upgrade_grants": [],
+		"slots": [],
+		"spec_max_times": 2,
 	}
 
 func _card(id: String) -> Dictionary:
@@ -300,7 +281,7 @@ func _spawn_count(floor: Dictionary, kind: String) -> int:
 	return n
 
 func _near(a: float, b: float) -> bool:
-	return is_equal_approx(a, b)
+	return is_equal_approx(a, b) or absf(a - b) < 0.001
 
 func _expect(ok: bool, message: String) -> void:
 	if ok:

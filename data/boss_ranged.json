@@ -1,0 +1,27 @@
+{
+  "name": "远程守卫",
+  "radius": 32,
+  "hp": 420,
+  "moveSpeed": 70,
+  "contactDamage": 20,
+  "contactInterval": 1,
+  "aggroRange": 320,
+  "projectileDamage": 28,
+  "projectileSpeed": 320,
+  "projectileRadius": 6,
+  "attackInterval": 1.4,
+  "preferDistance": 220,
+  "sprite": "res://assets/tiny/tile_0109.png",
+  "spriteScale": 6,
+  "markerColor": "#4aa3ff",
+  "label": "远程守卫",
+  "ai": "ranged_boss",
+  "slam": {
+    "cooldown": 4.5,
+    "telegraphTime": 0.9,
+    "radius": 140,
+    "damage": 45,
+    "warningText": "震击",
+    "aim": "player"
+  }
+}

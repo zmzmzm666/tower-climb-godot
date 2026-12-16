@@ -6,6 +6,7 @@ var settings: Dictionary = {}
 var player: Dictionary = {}
 var enemies: Dictionary = {}
 var boss: Dictionary = {}
+var boss_ranged: Dictionary = {}
 var floors: Array = []
 var upgrades: Array = []
 var deck: Dictionary = {}
@@ -19,6 +20,7 @@ func reload() -> void:
 	player = _load_json("res://data/player.json")
 	enemies = _load_json("res://data/enemies.json")
 	boss = _load_json("res://data/boss.json")
+	boss_ranged = _load_json("res://data/boss_ranged.json")
 	floors = _load_json("res://data/floors.json")
 	upgrades = _load_json("res://data/upgrades.json")
 	deck = _load_json("res://data/deck.json")

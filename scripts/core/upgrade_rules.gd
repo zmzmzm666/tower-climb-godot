@@ -1,19 +1,97 @@
 class_name UpgradeRules
 extends RefCounted
-## 建议版强化结算。基础卡立刻生效。专精只把「选到它之前已经在包里、而且加成还是原幅度」的同属性基础卡乘上 (1 + value)。
-## 不放大角色自己的基础属性，也不改之后才拿到的基础卡。选到时结算一次。
-## 攻速按放大后的缩短比例，从基础攻击间隔重新连乘，不把已经缩短掉的秒数再乘 1.8。
-## 同一张专精可以再次出现，这是沿用原型（牌留在池里）。再次出现时放大哪些尚未确认：暂定只处理仍是原幅度的基础卡，已经放大过的不再乘一次。
-## 移速软上限也尚未在软上限 / 硬上限之间选定，先按卡面上的 softCap、softCapKeep 实现。
+## V0.2.0 卡牌结算。
+## 属性卡每张占一个槽。专精不占槽，只强化拿到它之前已经在槽里、并且强化次数还没到上限的同属性卡。
+## 每张属性卡最多被专精强化 spec_max_times 次（表里是 2）。每次把这张卡当前加成再乘 (1 + value)。
+## 之后才拿到的属性卡不会吃到已经结算过的专精。
+## 效果卡第一次占一个槽，再次选择只加层数。攻速仍从基础间隔按每张卡当前缩短比例连乘。
 
 const MIN_ATTACK_INTERVAL := 0.08
+const SPEC_MAX_TIMES := 2
 
 static func apply(player: Dictionary, card: Dictionary) -> void:
 	_ensure_state(player)
-	if str(card.get("effect", "")) == "specialize":
+	if str(card.get("effect", "")) == "specialize" or str(card.get("cardType", "")) == "spec":
 		_apply_spec(player, card)
 		return
+	if str(card.get("cardType", "")) == "effect":
+		_apply_effect(player, card)
+		return
 	_apply_base(player, card)
+
+static func can_take(player: Dictionary, card: Dictionary, slot_cap: int) -> String:
+	_ensure_state(player)
+	if at_hold_limit(player, card):
+		return "capped"
+	if exclusive_blocked(player, card):
+		return "exclusive"
+	if needs_slot(player, card) and player.slots.size() >= slot_cap:
+		return "full"
+	return ""
+
+static func needs_slot(player: Dictionary, card: Dictionary) -> bool:
+	_ensure_state(player)
+	if str(card.get("cardType", "")) == "spec" or str(card.get("effect", "")) == "specialize":
+		return false
+	if str(card.get("cardType", "")) == "effect":
+		return _find_slot(player, str(card.get("id", ""))) < 0
+	return true
+
+static func at_hold_limit(player: Dictionary, card: Dictionary) -> bool:
+	_ensure_state(player)
+	var cap := int(card.get("maxStacks", 0))
+	if cap <= 0:
+		return false
+	var idx := _find_slot(player, str(card.get("id", "")))
+	if idx < 0:
+		return false
+	var slot: Dictionary = player.slots[idx]
+	if str(slot.get("card_type", "")) == "effect":
+		return int(slot.get("stacks", 1)) >= cap
+	return _count_id(player, str(card.get("id", ""))) >= cap
+
+static func exclusive_blocked(player: Dictionary, card: Dictionary) -> bool:
+	_ensure_state(player)
+	for raw in card.get("exclusive", []):
+		if _find_slot(player, str(raw)) >= 0:
+			return true
+	return false
+
+static func discard_slot(player: Dictionary, index: int) -> void:
+	_ensure_state(player)
+	if index < 0 or index >= player.slots.size():
+		return
+	var slot: Dictionary = player.slots[index]
+	if str(slot.get("card_type", "")) != "effect":
+		_apply_stat_delta(player, str(slot.get("effect", "")), -float(slot.get("applied", 0.0)))
+	player.slots.remove_at(index)
+	if str(slot.get("effect", "")) == "attackIntervalMul" or str(slot.get("stat", "")) == "attackSpeed":
+		_replay_attack_interval(player)
+
+static func slot_label(slot: Dictionary) -> String:
+	var plus := 0
+	if str(slot.get("card_type", "")) == "effect":
+		plus = maxi(0, int(slot.get("stacks", 1)) - 1)
+	else:
+		plus = maxi(0, int(slot.get("spec_times", 0)))
+	var marks := ""
+	for _i in plus:
+		marks += "+"
+	return str(slot.get("name", "")) + marks
+
+static func adjusted_cards(cards: Array, player: Dictionary, boss_mul: float) -> Array:
+	_ensure_state(player)
+	var out: Array = []
+	for c in cards:
+		var copy: Dictionary = (c as Dictionary).duplicate(true)
+		var w := float(copy.get("weight", 1.0))
+		if at_hold_limit(player, copy):
+			w = 0.0
+		if boss_mul != 1.0 and str(copy.get("cardType", "")) == "effect":
+			w *= boss_mul
+		copy["weight"] = w
+		out.append(copy)
+	return out
 
 static func preview_text(player: Dictionary, card: Dictionary) -> String:
 	if player.is_empty() or not player.has("attack_damage"):
@@ -35,13 +113,16 @@ static func preview_text(player: Dictionary, card: Dictionary) -> String:
 		]
 	if effect == "moveSpeedAdd":
 		return _arrow("移动速度", float(player.move_speed), float(after.move_speed))
+	if str(card.get("cardType", "")) == "effect":
+		return slot_label(_preview_effect_slot(after, str(card.get("id", ""))))
 	return ""
 
-## rolls 里的每个数要在 [0, 1)。缺省时用 randf。按权重不放回抽 count 张。
+## rolls 里的每个数要在 [0, 1)。缺省时用 randf。权重为 0 的卡不参与。按权重不放回抽 count 张。
 static func weighted_sample(cards: Array, count: int, rolls: Array = []) -> Array:
 	var pool: Array = []
 	for c in cards:
-		pool.append(c)
+		if float(c.get("weight", 1.0)) > 0.0:
+			pool.append(c)
 	var out: Array = []
 	var n := mini(count, pool.size())
 	for i in n:
@@ -58,83 +139,141 @@ static func move_gain(current_speed: float, card: Dictionary) -> float:
 		return full * keep
 	return full
 
+static func shot_damage(attack: float, bullet_count: int, floor_ratio: float) -> float:
+	var n := maxi(bullet_count, 1)
+	var raw := attack * (1.0 - float(n - 1) / 10.0)
+	return floor_damage(raw, attack, floor_ratio)
+
+static func floor_damage(raw: float, attack: float, floor_ratio: float) -> float:
+	return maxf(raw, attack * floor_ratio)
+
+static func bounce_damage(current: float, retain: float, attack: float, floor_ratio: float) -> float:
+	return floor_damage(current * retain, attack, floor_ratio)
+
+static func pierce_next(current: float, falloff: float, attack: float, floor_ratio: float) -> float:
+	return floor_damage(current * (1.0 - falloff), attack, floor_ratio)
+
+static func split_child_damage(basis: float, attack: float, floor_ratio: float) -> float:
+	return floor_damage(basis * 0.5, attack, floor_ratio)
+
+static func charge_start_speed(move_speed: float, speed_sub: float, minimum: float) -> float:
+	return maxf(minimum, move_speed - speed_sub)
+
 static func _ensure_state(player: Dictionary) -> void:
-	if not player.has("upgrade_grants") or not (player.upgrade_grants is Array):
-		player.upgrade_grants = []
+	if not player.has("slots") or not (player.slots is Array):
+		player.slots = []
 	if not player.has("base_attack_interval"):
 		player.base_attack_interval = float(player.get("attack_interval", 0.45))
+	if not player.has("spec_max_times"):
+		player.spec_max_times = SPEC_MAX_TIMES
 
 static func _apply_base(player: Dictionary, card: Dictionary) -> void:
 	var effect := str(card.get("effect", ""))
 	var value := float(card.get("value", 0.0))
-	var grant := {
+	var applied := value
+	if effect == "moveSpeedAdd":
+		applied = move_gain(float(player.move_speed), card)
+	elif effect == "attackIntervalMul":
+		applied = -value if value < 0.0 else value
+	var slot := {
 		"id": str(card.get("id", "")),
+		"name": str(card.get("name", "")),
+		"card_type": "base",
 		"stat": str(card.get("stat", "")),
 		"effect": effect,
-		"original": value,
-		"applied": value,
-		"amplified": false,
+		"stacks": 1,
+		"spec_times": 0,
+		"original": applied,
+		"applied": applied,
 	}
-	if effect == "moveSpeedAdd":
-		var gain := move_gain(float(player.move_speed), card)
-		grant.original = gain
-		grant.applied = gain
-		player.move_speed = float(player.move_speed) + gain
-	elif effect == "attackDamageAdd":
-		player.attack_damage = float(player.attack_damage) + value
-	elif effect == "maxHpAdd":
-		player.max_hp = float(player.max_hp) + value
-		player.hp = minf(float(player.max_hp), float(player.hp) + value)
-	elif effect == "attackIntervalMul":
-		# value 为负：-0.12 表示当前间隔乘 0.88。存缩短比例的正数，专精只乘这个比例。
-		var shorten := -value if value < 0.0 else value
-		grant.original = shorten
-		grant.applied = shorten
-		player.upgrade_grants.append(grant)
+	player.slots.append(slot)
+	if effect == "attackIntervalMul":
 		_replay_attack_interval(player)
 		return
-	else:
-		push_warning("未知强化: %s" % effect)
+	_apply_stat_delta(player, effect, applied)
+
+static func _apply_effect(player: Dictionary, card: Dictionary) -> void:
+	var id := str(card.get("id", ""))
+	var idx := _find_slot(player, id)
+	if idx >= 0:
+		var slot: Dictionary = player.slots[idx]
+		slot.stacks = int(slot.get("stacks", 1)) + 1
+		player.slots[idx] = slot
 		return
-	player.upgrade_grants.append(grant)
+	player.slots.append({
+		"id": id,
+		"name": str(card.get("name", "")),
+		"card_type": "effect",
+		"stat": str(card.get("stat", "")),
+		"effect": str(card.get("effect", "")),
+		"stacks": 1,
+		"spec_times": 0,
+		"original": 0.0,
+		"applied": 0.0,
+	})
 
 static func _apply_spec(player: Dictionary, card: Dictionary) -> void:
 	var stat := str(card.get("stat", ""))
 	var scale := 1.0 + float(card.get("value", 0.0))
+	var cap := int(player.get("spec_max_times", SPEC_MAX_TIMES))
 	var touched_interval := false
-	for i in player.upgrade_grants.size():
-		var g: Dictionary = player.upgrade_grants[i]
-		if bool(g.get("amplified", false)):
+	for i in player.slots.size():
+		var slot: Dictionary = player.slots[i]
+		if str(slot.get("card_type", "")) == "effect":
 			continue
-		if str(g.get("stat", "")) != stat:
+		if str(slot.get("stat", "")) != stat:
 			continue
-		if str(g.get("effect", "")) == "specialize":
+		if int(slot.get("spec_times", 0)) >= cap:
 			continue
-		var new_mag := float(g.original) * scale
-		var delta := new_mag - float(g.applied)
-		g.applied = new_mag
-		g.amplified = true
-		player.upgrade_grants[i] = g
-		var effect := str(g.effect)
-		if effect == "attackDamageAdd":
-			player.attack_damage = float(player.attack_damage) + delta
-		elif effect == "maxHpAdd":
-			player.max_hp = float(player.max_hp) + delta
-			player.hp = minf(float(player.max_hp), float(player.hp) + delta)
-		elif effect == "moveSpeedAdd":
-			player.move_speed = float(player.move_speed) + delta
-		elif effect == "attackIntervalMul":
+		var new_mag := float(slot.applied) * scale
+		var delta := new_mag - float(slot.applied)
+		slot.applied = new_mag
+		slot.spec_times = int(slot.spec_times) + 1
+		player.slots[i] = slot
+		var effect := str(slot.effect)
+		if effect == "attackIntervalMul":
 			touched_interval = true
+		else:
+			_apply_stat_delta(player, effect, delta)
 	if touched_interval or stat == "attackSpeed":
 		_replay_attack_interval(player)
 
+static func _apply_stat_delta(player: Dictionary, effect: String, delta: float) -> void:
+	if effect == "attackDamageAdd":
+		player.attack_damage = float(player.attack_damage) + delta
+	elif effect == "maxHpAdd":
+		player.max_hp = float(player.max_hp) + delta
+		player.hp = float(player.hp) + delta
+		player.hp = clampf(float(player.hp), 1.0, float(player.max_hp))
+	elif effect == "moveSpeedAdd":
+		player.move_speed = float(player.move_speed) + delta
+
 static func _replay_attack_interval(player: Dictionary) -> void:
 	var interval := float(player.base_attack_interval)
-	for g in player.upgrade_grants:
-		if str(g.get("effect", "")) != "attackIntervalMul":
+	for slot in player.slots:
+		if str(slot.get("effect", "")) != "attackIntervalMul":
 			continue
-		interval = maxf(MIN_ATTACK_INTERVAL, interval * (1.0 - float(g.applied)))
+		interval = maxf(MIN_ATTACK_INTERVAL, interval * (1.0 - float(slot.applied)))
 	player.attack_interval = interval
+
+static func _find_slot(player: Dictionary, id: String) -> int:
+	for i in player.slots.size():
+		if str(player.slots[i].get("id", "")) == id:
+			return i
+	return -1
+
+static func _count_id(player: Dictionary, id: String) -> int:
+	var n := 0
+	for slot in player.slots:
+		if str(slot.get("id", "")) == id:
+			n += 1
+	return n
+
+static func _preview_effect_slot(player: Dictionary, id: String) -> Dictionary:
+	var idx := _find_slot(player, id)
+	if idx < 0:
+		return {}
+	return player.slots[idx]
 
 static func _pick_index(pool: Array, rolls: Array, step: int) -> int:
 	var total := 0.0

@@ -11,7 +11,7 @@
         "count": 8
       }
     ],
-    "hint": "只有普通怪，先熟悉移动和自动攻击。",
+    "hint": "只有普通怪，先熟悉走位和自动攻击。",
     "floorTint": "#ffffff",
     "wallTint": "#ffffff",
     "overlayTint": "#000000"
@@ -32,7 +32,7 @@
         "count": 5
       }
     ],
-    "hint": "快速怪出现了：黄色标记，移动更快。",
+    "hint": "快速怪更快，脚下是黄色标记。",
     "floorTint": "#d9f2d0",
     "wallTint": "#ffffff",
     "overlayTint": "#000000"
@@ -47,9 +47,13 @@
       {
         "type": "grunt",
         "count": 6
+      },
+      {
+        "type": "boss",
+        "count": 1
       }
     ],
-    "hint": "Boss 层：塔守卫会出现，留意红色预警圈。",
+    "hint": "塔守卫会出现，躲开红色预警圈。",
     "floorTint": "#e2c8c8",
     "wallTint": "#ffb0b0",
     "overlayTint": "#2a0000"
@@ -74,7 +78,7 @@
         "count": 3
       }
     ],
-    "hint": "重甲怪出现了：紫色标记，血量更高。",
+    "hint": "重甲怪血更厚，脚下是紫色标记。",
     "floorTint": "#cfe0ff",
     "wallTint": "#d6e2ff",
     "overlayTint": "#000814"
@@ -99,13 +103,13 @@
         "count": 4
       }
     ],
-    "hint": "敌人更多，怪物的生命和伤害也更高。",
+    "hint": "敌人更多，也更耐打。",
     "floorTint": "#e3d2ff",
     "wallTint": "#e0d0ff",
     "overlayTint": "#0c0018"
   },
   {
-    "name": "第 6 层 · 塔顶",
+    "name": "第 6 层",
     "isBoss": false,
     "spawnInterval": 0.5,
     "hpMultiplier": 1.5,
@@ -124,9 +128,290 @@
         "count": 4
       }
     ],
-    "hint": "最后一层：清完这里就通关。",
+    "hint": "这一层还不是守卫关。",
     "floorTint": "#ffe2b8",
     "wallTint": "#ffe0b0",
     "overlayTint": "#1a0c00"
+  },
+  {
+    "name": "第 7 层",
+    "isBoss": false,
+    "spawnInterval": 0.48,
+    "hpMultiplier": 1.6,
+    "damageMultiplier": 1.35,
+    "spawns": [
+      {
+        "type": "grunt",
+        "count": 12
+      },
+      {
+        "type": "runner",
+        "count": 7
+      },
+      {
+        "type": "tank",
+        "count": 4
+      },
+      {
+        "type": "ranged",
+        "count": 3
+      }
+    ],
+    "hint": "远程怪会停下射击，子弹不转弯。",
+    "floorTint": "#d4f0f0",
+    "wallTint": "#c8e8ea",
+    "overlayTint": "#001418"
+  },
+  {
+    "name": "第 8 层",
+    "isBoss": false,
+    "spawnInterval": 0.46,
+    "hpMultiplier": 1.7,
+    "damageMultiplier": 1.4,
+    "spawns": [
+      {
+        "type": "grunt",
+        "count": 13
+      },
+      {
+        "type": "runner",
+        "count": 8
+      },
+      {
+        "type": "tank",
+        "count": 4
+      },
+      {
+        "type": "ranged",
+        "count": 4
+      }
+    ],
+    "hint": "远程怪变多了。",
+    "floorTint": "#f3d5c4",
+    "wallTint": "#f0c8b4",
+    "overlayTint": "#1a0a04"
+  },
+  {
+    "name": "第 9 层 · Boss",
+    "isBoss": true,
+    "spawnInterval": 1.0,
+    "hpMultiplier": 1.7,
+    "damageMultiplier": 1.4,
+    "spawns": [
+      {
+        "type": "grunt",
+        "count": 8
+      },
+      {
+        "type": "runner",
+        "count": 4
+      },
+      {
+        "type": "tank",
+        "count": 2
+      },
+      {
+        "type": "ranged",
+        "count": 3
+      },
+      {
+        "type": "boss_ranged",
+        "count": 1
+      }
+    ],
+    "hint": "远程守卫会拉开距离射击。",
+    "floorTint": "#ffffff",
+    "wallTint": "#ffffff",
+    "overlayTint": "#000000"
+  },
+  {
+    "name": "第 10 层",
+    "isBoss": false,
+    "spawnInterval": 0.44,
+    "hpMultiplier": 1.85,
+    "damageMultiplier": 1.45,
+    "spawns": [
+      {
+        "type": "grunt",
+        "count": 13
+      },
+      {
+        "type": "runner",
+        "count": 8
+      },
+      {
+        "type": "tank",
+        "count": 5
+      },
+      {
+        "type": "ranged",
+        "count": 4
+      }
+    ],
+    "hint": "四种小怪混在一起。",
+    "floorTint": "#d9f2d0",
+    "wallTint": "#ffffff",
+    "overlayTint": "#000000"
+  },
+  {
+    "name": "第 11 层",
+    "isBoss": false,
+    "spawnInterval": 0.42,
+    "hpMultiplier": 2.0,
+    "damageMultiplier": 1.5,
+    "spawns": [
+      {
+        "type": "grunt",
+        "count": 14
+      },
+      {
+        "type": "runner",
+        "count": 9
+      },
+      {
+        "type": "tank",
+        "count": 5
+      },
+      {
+        "type": "ranged",
+        "count": 5
+      }
+    ],
+    "hint": "敌人更密，伤害也更高。",
+    "floorTint": "#e2c8c8",
+    "wallTint": "#ffb0b0",
+    "overlayTint": "#2a0000"
+  },
+  {
+    "name": "第 12 层 · Boss",
+    "isBoss": true,
+    "spawnInterval": 1.0,
+    "hpMultiplier": 2.0,
+    "damageMultiplier": 1.5,
+    "spawns": [
+      {
+        "type": "grunt",
+        "count": 9
+      },
+      {
+        "type": "runner",
+        "count": 5
+      },
+      {
+        "type": "tank",
+        "count": 3
+      },
+      {
+        "type": "ranged",
+        "count": 4
+      },
+      {
+        "type": "boss",
+        "count": 1
+      },
+      {
+        "type": "boss_ranged",
+        "count": 1
+      }
+    ],
+    "hint": "塔守卫和远程守卫一起出现。",
+    "floorTint": "#cfe0ff",
+    "wallTint": "#d6e2ff",
+    "overlayTint": "#000814"
+  },
+  {
+    "name": "第 13 层",
+    "isBoss": false,
+    "spawnInterval": 0.4,
+    "hpMultiplier": 2.15,
+    "damageMultiplier": 1.55,
+    "spawns": [
+      {
+        "type": "grunt",
+        "count": 15
+      },
+      {
+        "type": "runner",
+        "count": 9
+      },
+      {
+        "type": "tank",
+        "count": 6
+      },
+      {
+        "type": "ranged",
+        "count": 5
+      }
+    ],
+    "hint": "小怪很多，注意走位。",
+    "floorTint": "#e3d2ff",
+    "wallTint": "#e0d0ff",
+    "overlayTint": "#0c0018"
+  },
+  {
+    "name": "第 14 层",
+    "isBoss": false,
+    "spawnInterval": 0.38,
+    "hpMultiplier": 2.3,
+    "damageMultiplier": 1.6,
+    "spawns": [
+      {
+        "type": "grunt",
+        "count": 16
+      },
+      {
+        "type": "runner",
+        "count": 10
+      },
+      {
+        "type": "tank",
+        "count": 6
+      },
+      {
+        "type": "ranged",
+        "count": 6
+      }
+    ],
+    "hint": "再清一层就到塔顶。",
+    "floorTint": "#ffe2b8",
+    "wallTint": "#ffe0b0",
+    "overlayTint": "#1a0c00"
+  },
+  {
+    "name": "第 15 层 · 塔顶",
+    "isBoss": true,
+    "spawnInterval": 1.0,
+    "hpMultiplier": 2.3,
+    "damageMultiplier": 1.6,
+    "spawns": [
+      {
+        "type": "grunt",
+        "count": 10
+      },
+      {
+        "type": "runner",
+        "count": 6
+      },
+      {
+        "type": "tank",
+        "count": 4
+      },
+      {
+        "type": "ranged",
+        "count": 5
+      },
+      {
+        "type": "boss",
+        "count": 1
+      },
+      {
+        "type": "boss_ranged",
+        "count": 1
+      }
+    ],
+    "hint": "塔顶：两名守卫和一群小怪。",
+    "floorTint": "#d4f0f0",
+    "wallTint": "#c8e8ea",
+    "overlayTint": "#001418"
   }
 ]

@@ -60,10 +60,15 @@ var joy_origin: Vector2 = Vector2.ZERO
 var _touch_input_seen: bool = false
 var _menu_was_portrait: bool = false
 var _ignore_portrait_rebuild: bool = false
-const JOY_RADIUS := 72.0
-const JOY_KNOB_RADIUS := 30.0
+const JOY_RADIUS := 120.0
+const JOY_KNOB_RADIUS := 52.0
 const JOY_DEADZONE := 0.18
 const JOY_PAD := 26.0
+var charge_btn: Button
+var choice_buttons: Array = []
+var upgrade_boss_mul: float = 1.0
+var _next_eid: int = 1
+var _charge_overlaps: Dictionary = {}
 const PORTRAIT_RATIO := 1.0
 const PANEL_MIN_WIDTH_LAND := 640.0
 const PANEL_MIN_WIDTH_PORTRAIT := 280.0
@@ -117,12 +122,18 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	canvas_size = Vector2(float(ConfigDB.settings.get("canvasWidth", 960)), float(ConfigDB.settings.get("canvasHeight", 600)))
 	hud_height = float(ConfigDB.settings.get("hudHeight", 66))
-	# 场地放在 HUD 下方，顶部的墙不会再被 HUD 挡住
-	arena_size = Vector2(canvas_size.x, canvas_size.y - hud_height)
+	# 场地比窗口大。镜头只露出一块，不把地图外的空白画进来。
+	var aw := float(ConfigDB.settings.get("arenaWidth", 0))
+	var ah := float(ConfigDB.settings.get("arenaHeight", 0))
+	if aw > 0.0 and ah > 0.0:
+		arena_size = Vector2(aw, ah)
+	else:
+		arena_size = Vector2(canvas_size.x, canvas_size.y - hud_height)
 	_build_ui_styles()
 	_build_hud()
 	_build_extra_box()
 	_build_joystick()
+	_build_charge_button()
 	get_viewport().size_changed.connect(_on_viewport_size_changed)
 	# URL / 命令行自动试玩：?autoplay=1 或 -- --autoplay
 	for arg in OS.get_cmdline_user_args():
@@ -168,25 +179,19 @@ func _process(dt: float) -> void:
 	_update_hud()
 
 func _input(event: InputEvent) -> void:
-	# 第 9 轮虚拟摇杆：与「+N」相同，默认开启触摸模拟鼠标时只处理鼠标事件，
-	# 关闭模拟时只处理触屏事件，避免同一次点按开了又关。
+	# 摇杆跟着手指出现：按下的位置就是摇杆中心。默认开启触摸模拟鼠标时只处理鼠标事件。
 	if state != State.PLAYING:
 		return
 	if event is InputEventScreenTouch or event is InputEventScreenDrag:
 		_touch_input_seen = true
-		_update_joystick_visibility()
-	if not joy_root or not joy_root.visible:
-		return
 	var emulate := bool(ProjectSettings.get_setting("input_devices/pointing/emulate_mouse_from_touch", true))
 	if event is InputEventScreenTouch:
 		if emulate:
 			return
 		var st := event as InputEventScreenTouch
 		if st.pressed:
-			if joy_touch_index < 0 and _joy_hit(st.position):
-				joy_touch_index = st.index
-				_joy_set_from_pos(st.position)
-				get_viewport().set_input_as_handled()
+			if joy_touch_index < 0:
+				_begin_float_joy(st.position, st.index)
 		elif st.index == joy_touch_index:
 			_reset_joystick()
 			get_viewport().set_input_as_handled()
@@ -202,10 +207,8 @@ func _input(event: InputEvent) -> void:
 			return
 		var mb := event as InputEventMouseButton
 		if mb.pressed:
-			if joy_touch_index < 0 and _joy_hit(mb.position):
-				joy_touch_index = 1000
-				_joy_set_from_pos(mb.position)
-				get_viewport().set_input_as_handled()
+			if joy_touch_index < 0:
+				_begin_float_joy(mb.position, 1000)
 		elif joy_touch_index == 1000:
 			_reset_joystick()
 			get_viewport().set_input_as_handled()
@@ -220,53 +223,54 @@ func _unhandled_input(event: InputEvent) -> void:
 		var k: int = event.keycode
 		if state == State.UPGRADE and k >= KEY_1 and k <= KEY_9:
 			choose_upgrade(k - KEY_1)
+		elif state == State.UPGRADE and k == KEY_Q:
+			skip_upgrade()
+		elif state == State.PLAYING and (k == KEY_C or k == KEY_SPACE):
+			_try_start_charge()
 		elif k == KEY_M:
 			_toggle_mute()
 		elif (k == KEY_ENTER or k == KEY_SPACE or k == KEY_KP_ENTER) and (state == State.HOME or state == State.DECK or state == State.COLLECTION or state == State.GAMEOVER or state == State.VICTORY):
 			_on_primary_pressed()
 
-# —— 第 9 轮追加：竖屏战斗跟随镜头 ——
-# 竖屏（含 600x640 窄窗口）战斗不再把整张横版竞技场按宽度缩在上方，而是等比放大地图，
-# 让 HUD 下方的画面被地图铺满，镜头跟随角色，并夹在地图范围内，不露出地图外的黑边。
-# 横屏战斗保持原来的整张地图显示（缩放 1、不跟随）。
-const PORTRAIT_CAM_ZOOM := 1.9
+# 地图比窗口大。横屏镜头保持原来整屏能看到的那一块世界（缩放 1），跟随角色。
+# 竖屏不再额外拉近，能塞进屏幕的地图尽量都显示。两种朝向都夹在地图内，不露出地图外。
+const PORTRAIT_CAM_ZOOM := 1.0
 var _cam_follow: bool = false
 var _cam_scale: float = 1.0
 var _cam_pos: Vector2 = Vector2.ZERO   # 镜头左上角对应的竞技场坐标（竞技场坐标从 HUD 下方开始）
 
+func _inner_rect() -> Rect2:
+	# 外圈一格墙的内侧。角色、怪物和子弹都停在这条边上。
+	return Rect2(TILE, TILE, arena_size.x - TILE * 2.0, arena_size.y - TILE * 2.0)
+
+func _clamp_center(pos: Vector2, radius: float) -> Vector2:
+	var area := _inner_rect()
+	return Vector2(
+		clampf(pos.x, area.position.x + radius, area.end.x - radius),
+		clampf(pos.y, area.position.y + radius, area.end.y - radius)
+	)
+
 func _player_move_limits() -> Rect2:
-	# 返回角色中心可到达的范围（position 为左上，end 为右下）。
-	# 竖屏跟随镜头下，角色贴边时整张贴图都要留在地图内，这样镜头停在地图边缘时也不会把角色裁掉。
-	var r: float = float(player.radius)
-	var lo := Vector2(r, r)
-	var hi := Vector2(arena_size.x - r, arena_size.y - r)
-	if _portrait_combat_layout():
-		var ptex: Texture2D = _tex(player.sprite)
-		var psz: Vector2 = (ptex.get_size() * float(player.sprite_scale)).floor()
-		# 贴图绘制矩形：player.pos - psz/2 + (0, -4)
-		# 额外留一点边距，避免贴图边缘因取整或描边被屏幕边 / HUD 裁掉
-		var m := 10.0
-		lo.x = maxf(lo.x, psz.x * 0.5 + m)
-		hi.x = minf(hi.x, arena_size.x - psz.x * 0.5 - m)
-		lo.y = maxf(lo.y, psz.y * 0.5 + 4.0 + m)
-		hi.y = minf(hi.y, arena_size.y - psz.y * 0.5 + 4.0 - m)
+	var rad: float = float(player.get("radius", 16.0))
+	var area := _inner_rect()
+	var lo := area.position + Vector2(rad, rad)
+	var hi := area.end - Vector2(rad, rad)
 	return Rect2(lo, hi - lo)
 
 func _update_portrait_camera() -> void:
 	_cam_follow = false
 	_cam_scale = 1.0
 	_cam_pos = Vector2.ZERO
-	if not _portrait_combat_layout() or player.is_empty():
+	if player.is_empty():
 		return
 	var vp := _view_size()
-	var area := Vector2(vp.x, vp.y - hud_height)
-	if area.x <= 1.0 or area.y <= 1.0 or arena_size.x <= 1.0 or arena_size.y <= 1.0:
+	var area := Vector2(vp.x, maxf(1.0, vp.y - hud_height))
+	if area.x <= 1.0 or arena_size.x <= 1.0 or arena_size.y <= 1.0:
 		return
-	# 先取铺满 HUD 下方所需的最小等比缩放，再乘以拉近倍数，让画面只显示角色周围一块，
-	# 左右和上下都跟随角色；同时不超过地图本身，避免露出地图外。
-	var s := maxf(area.x / arena_size.x, area.y / arena_size.y) * PORTRAIT_CAM_ZOOM
+	var s := 1.0
+	if _portrait_combat_layout():
+		s = maxf(area.x / arena_size.x, area.y / arena_size.y) * PORTRAIT_CAM_ZOOM
 	var vis := area / s
-	# 可见范围不能大于地图，否则边缘会露出地图外
 	if vis.x > arena_size.x or vis.y > arena_size.y:
 		s = maxf(area.x / arena_size.x, area.y / arena_size.y)
 		vis = area / s
@@ -378,14 +382,18 @@ func _draw() -> void:
 				var lp2 := Vector2(e.pos.x - lw2 * 0.5, e.pos.y + e.radius * 0.55 + e.radius * 0.42 + 20.0)
 				draw_string_outline(_ui_font, lp2, lb, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, 3, Color(0, 0, 0, 0.8))
 				draw_string(_ui_font, lp2, lb, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, _enemy_color(e).lightened(0.25))
-	# projectiles: bright bolt with a short trail
+	# projectiles: player bolts are gold, enemy bolts are blue, both fly straight
 	for p in projectiles:
 		var dir: Vector2 = p.vel.normalized()
 		var tail: Vector2 = p.pos - dir * 22.0
-		draw_line(tail, p.pos, Color(1.0, 0.75, 0.2, 0.55), 6.0)
-		draw_line(tail + dir * 6.0, p.pos, Color(1.0, 0.95, 0.55, 0.95), 4.0)
-		draw_circle(p.pos, 5.0, Color(1.0, 0.98, 0.85))
-		draw_arc(p.pos, 6.0, 0, TAU, 16, Color(0.85, 0.5, 0.1), 1.5)
+		var enemy_shot := str(p.get("team", "player")) == "enemy"
+		var tail_col := Color(0.35, 0.75, 1.0, 0.55) if enemy_shot else Color(1.0, 0.75, 0.2, 0.55)
+		var core_col := Color(0.75, 0.95, 1.0, 0.95) if enemy_shot else Color(1.0, 0.95, 0.55, 0.95)
+		var head_col := Color(0.85, 0.95, 1.0) if enemy_shot else Color(1.0, 0.98, 0.85)
+		draw_line(tail, p.pos, tail_col, 6.0)
+		draw_line(tail + dir * 6.0, p.pos, core_col, 4.0)
+		draw_circle(p.pos, 5.0, head_col)
+		draw_arc(p.pos, 6.0, 0, TAU, 16, Color(0.2, 0.45, 0.85) if enemy_shot else Color(0.85, 0.5, 0.1), 1.5)
 	# player
 	if not player.is_empty():
 		var blink: bool = player.invincible > 0.0 and int(player.invincible * 12.0) % 2 == 0
@@ -402,6 +410,10 @@ func _draw() -> void:
 		draw_texture_rect(ptex, prect, false, pcol)
 		if pflip < 0.0:
 			_world_base_transform()
+		if float(player.get("charge_t", 0.0)) > 0.0:
+			var cdir := Vector2.from_angle(float(player.charge_dir))
+			draw_line(player.pos, player.pos + cdir * 42.0, Color(1.0, 0.78, 0.25, 0.95), 5.0)
+			draw_arc(player.pos, float(player.radius) + 10.0, 0, TAU, 24, Color(1.0, 0.65, 0.15, 0.9), 3.0)
 	# effects
 	for fx in effects:
 		match str(fx.type):
@@ -502,31 +514,36 @@ func _draw_banner() -> void:
 			x += tw + 18.0
 
 func _draw_boss_telegraph(e: Dictionary) -> void:
-	var cfg: Dictionary = ConfigDB.boss.slam
+	var cfg: Dictionary = e.get("slam_cfg", {})
+	if cfg.is_empty():
+		cfg = ConfigDB.boss.slam
+	var center: Vector2 = e.pos
+	if bool(e.slam.get("locked", false)):
+		center = Vector2(float(e.slam.x), float(e.slam.y))
 	var total: float = maxf(0.01, float(cfg.telegraphTime))
 	var prog: float = clampf(1.0 - float(e.slam.timer) / total, 0.0, 1.0)
 	var r: float = float(cfg.radius)
 	var pulse: float = 0.5 + 0.5 * sin(Time.get_ticks_msec() / (90.0 if prog > 0.7 else 160.0))
-	draw_circle(e.pos, r, Color(1, 0.2, 0.15, 0.16 + 0.2 * prog))
+	draw_circle(center, r, Color(1, 0.2, 0.15, 0.16 + 0.2 * prog))
 	# 由内向外填充的圆，表示离震击还有多久
-	draw_circle(e.pos, r * prog, Color(1, 0.3, 0.2, 0.22 + 0.12 * pulse))
-	draw_arc(e.pos, r, 0, TAU, 72, Color(1, 0.15, 0.1, 0.85 + 0.15 * pulse), 5.0)
+	draw_circle(center, r * prog, Color(1, 0.3, 0.2, 0.22 + 0.12 * pulse))
+	draw_arc(center, r, 0, TAU, 72, Color(1, 0.15, 0.1, 0.85 + 0.15 * pulse), 5.0)
 	# 外圈倒计时弧
-	draw_arc(e.pos, r + 8.0, -PI * 0.5, -PI * 0.5 + TAU * (1.0 - prog), 72, Color(1, 0.9, 0.5, 0.95), 4.0)
+	draw_arc(center, r + 8.0, -PI * 0.5, -PI * 0.5 + TAU * (1.0 - prog), 72, Color(1, 0.9, 0.5, 0.95), 4.0)
 	# 斜纹提示
 	for i in range(8):
 		var ang: float = TAU * i / 8.0 + PI / 8.0
-		var p1: Vector2 = e.pos + Vector2.from_angle(ang) * (r - 14.0)
-		var p2: Vector2 = e.pos + Vector2.from_angle(ang) * (r - 2.0)
+		var p1: Vector2 = center + Vector2.from_angle(ang) * (r - 14.0)
+		var p2: Vector2 = center + Vector2.from_angle(ang) * (r - 2.0)
 		draw_line(p1, p2, Color(1, 0.85, 0.6, 0.8), 3.0)
-	var inside: bool = player.pos.distance_to(e.pos) <= r + player.radius
+	var inside: bool = player.pos.distance_to(center) <= r + player.radius
 	var warn := str(cfg.get("warningText", "震击"))
 	var txt := warn + " %.1f" % maxf(0.0, float(e.slam.timer))
 	var fs := 22
 	var tw: float = _ui_font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
-	var tp := Vector2(e.pos.x - tw * 0.5, e.pos.y - r - 16.0)
+	var tp := Vector2(center.x - tw * 0.5, center.y - r - 16.0)
 	if tp.y < 26.0:
-		tp.y = e.pos.y + r + 30.0
+		tp.y = center.y + r + 30.0
 	draw_rect(Rect2(tp.x - 10, tp.y - 24, tw + 20, 32), Color(0.3, 0.02, 0.02, 0.85), true)
 	draw_string(_ui_font, tp, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1, 0.92, 0.7))
 	if inside:
@@ -540,7 +557,8 @@ func _draw_boss_telegraph(e: Dictionary) -> void:
 
 func _enemy_color(e: Dictionary) -> Color:
 	if e.is_boss:
-		return _col(ConfigDB.boss.get("markerColor", "#f23333"), Color(0.95, 0.2, 0.2))
+		var boss_base: Dictionary = _kind_base(str(e.kind))
+		return _col(boss_base.get("markerColor", "#f23333"), Color(0.95, 0.2, 0.2))
 	var base: Dictionary = ConfigDB.enemies.get(str(e.kind), {})
 	if base.has("markerColor"):
 		return _col(base.markerColor, Color.WHITE)
@@ -584,7 +602,7 @@ func _draw_floor() -> void:
 		for cy in range(rows):
 			var tex: Texture2D = floor_tex_alt if ((cx * 7 + cy * 13) % 11 == 0) else floor_tex
 			draw_texture_rect(tex, Rect2(cx * TILE, cy * TILE, TILE, TILE), false, ftint)
-	# 边界：一圈石墙，做出塔内房间的感觉（只是表现，不参与碰撞）
+	# 边界：一圈石墙。移动和子弹都停在这圈墙的内侧。
 	for cx in range(cols):
 		for cy in range(rows):
 			if cx == 0 or cy == 0 or cx == cols - 1 or cy == rows - 1:
@@ -594,13 +612,18 @@ func _draw_floor() -> void:
 	var inner := Rect2(TILE, TILE, arena_size.x - TILE * 2.0, arena_size.y - TILE * 2.0)
 	draw_rect(inner, Color(0, 0, 0, 0.35), false, 3.0)
 
+func _kind_base(kind: String) -> Dictionary:
+	if kind == "boss":
+		return ConfigDB.boss
+	if kind == "boss_ranged":
+		return ConfigDB.boss_ranged
+	return ConfigDB.enemies.get(kind, {})
+
 func _floor_composition(f: Dictionary) -> Array:
 	var out: Array = []
-	if f.get("isBoss", false):
-		out.append({"sprite": str(ConfigDB.boss.sprite), "text": "%s ×1" % str(ConfigDB.boss.name), "color": _col(ConfigDB.boss.get("markerColor", "#f23333"), Color.RED).lightened(0.3)})
 	for s in f.spawns:
 		var kind := str(s.type)
-		var base: Dictionary = ConfigDB.enemies.get(kind, {})
+		var base: Dictionary = _kind_base(kind)
 		out.append({"sprite": str(base.get("sprite", "")), "text": "%s ×%d" % [str(base.get("name", kind)), int(s.count)], "color": _col(base.get("markerColor", "#ffffff"), Color.WHITE).lightened(0.2)})
 	return out
 
@@ -631,15 +654,20 @@ func start_floor(idx: int) -> void:
 	spawn_markers.clear()
 	floor_time = 0.0
 	var f: Dictionary = ConfigDB.floors[floor_index]
+	var bosses: Array = []
 	var normal: Array = []
 	for s in f.spawns:
-		for i in range(int(s.count)):
-			normal.append(str(s.type))
+		for _i in range(int(s.count)):
+			var kind := str(s.type)
+			if kind == "boss" or kind == "boss_ranged":
+				bosses.append(kind)
+			else:
+				normal.append(kind)
 	normal.shuffle()
-	spawn_queue = normal.duplicate()
-	if f.get("isBoss", false):
-		spawn_queue.insert(0, "boss")
+	spawn_queue = bosses.duplicate()
+	spawn_queue.append_array(normal)
 	total_this_floor = spawn_queue.size()
+	player.boss_kills_floor = 0
 	spawn_timer = 0.6
 	var bt := float(ConfigDB.settings.get("floorBannerTime", 2.4))
 	banner = {"text": str(f.name), "hint": str(f.get("hint", "")), "comp": _floor_composition(f), "time": bt, "max_time": bt}
@@ -671,6 +699,15 @@ func _new_player() -> Dictionary:
 		"hurt_flash": 0.0,
 		"sprite": str(p.sprite),
 		"sprite_scale": float(p.get("spriteScale", 1.3)),
+		"slots": [],
+		"cores": int(ConfigDB.settings.get("coreStart", 0)),
+		"boss_kills_floor": 0,
+		"spec_max_times": int(ConfigDB.settings.get("specMaxTimes", 2)),
+		"charge_t": 0.0,
+		"charge_cd": 0.0,
+		"charge_dir": 0.0,
+		"charge_speed": 0.0,
+		"charge_accel": 0.0,
 	}
 
 func remaining_monsters() -> int:
@@ -691,7 +728,7 @@ func _update_playing(dt: float) -> void:
 	if spawn_queue.is_empty() and enemies.is_empty():
 		_on_floor_cleared()
 
-func _update_player(dt: float) -> void:
+func _move_input() -> Vector2:
 	var dx := 0.0
 	var dy := 0.0
 	if joy_vector.length() > JOY_DEADZONE:
@@ -705,64 +742,217 @@ func _update_player(dt: float) -> void:
 		dx -= 1.0
 	if Input.is_action_pressed("move_right"):
 		dx += 1.0
-	if autoplay and state == State.PLAYING:
-		# 简易自动走位：朝远离最近敌人的方向移动，没有敌人则原地
-		if not enemies.is_empty():
-			var nearest = enemies[0]
-			var best: float = player.pos.distance_to(nearest.pos)
-			for e in enemies:
-				var d: float = player.pos.distance_to(e.pos)
-				if d < best:
-					best = d
-					nearest = e
-			var away: Vector2 = player.pos - nearest.pos
-			if away.length() > 1.0:
-				away = away.normalized()
-				dx = away.x
-				dy = away.y
-			# 靠近边缘时往回拉
-			if player.pos.x < 80: dx = 1
-			if player.pos.x > arena_size.x - 80: dx = -1
-			if player.pos.y < 80: dy = 1
-			if player.pos.y > arena_size.y - 80: dy = -1
-	if dx != 0.0 or dy != 0.0:
-		var v := Vector2(dx, dy).normalized()
-		player.pos += v * player.move_speed * dt
+	if autoplay and state == State.PLAYING and not enemies.is_empty():
+		var nearest = enemies[0]
+		var best: float = player.pos.distance_to(nearest.pos)
+		for e in enemies:
+			if e.hp <= 0.0:
+				continue
+			var d: float = player.pos.distance_to(e.pos)
+			if d < best:
+				best = d
+				nearest = e
+		var away: Vector2 = player.pos - nearest.pos
+		if away.length() > 1.0:
+			away = away.normalized()
+			dx = away.x
+			dy = away.y
+		var inner := _inner_rect()
+		if player.pos.x < inner.position.x + 90.0:
+			dx = 1.0
+		if player.pos.x > inner.end.x - 90.0:
+			dx = -1.0
+		if player.pos.y < inner.position.y + 90.0:
+			dy = 1.0
+		if player.pos.y > inner.end.y - 90.0:
+			dy = -1.0
+	return Vector2(dx, dy)
+
+func _effect_stacks(id: String) -> int:
+	if player.is_empty() or not (player.get("slots") is Array):
+		return 0
+	for s in player.slots:
+		if str(s.get("id", "")) == id and str(s.get("card_type", "")) == "effect":
+			return int(s.get("stacks", 1))
+	return 0
+
+func _try_start_charge() -> void:
+	if state != State.PLAYING or _effect_stacks("charge") <= 0:
+		return
+	if float(player.get("charge_t", 0.0)) > 0.0 or float(player.get("charge_cd", 0.0)) > 0.0:
+		return
+	var card := _upgrade_by_id("charge")
+	player.charge_t = float(card.get("duration", 3.0))
+	player.charge_cd = float(card.get("cooldown", 12.0))
+	player.charge_speed = UpgradeRulesLib.charge_start_speed(float(player.move_speed), float(card.get("speedSub", 100.0)), float(card.get("minSpeed", 100.0)))
+	player.charge_dir = float(player.facing)
+	player.charge_accel = 0.0
+	_charge_overlaps.clear()
+	Sfx.play("attack")
+
+func _update_charge(dt: float, wish: Vector2) -> void:
+	var card := _upgrade_by_id("charge")
+	var turn := deg_to_rad(float(card.get("turnRate", 90.0))) * dt
+	if wish.length() > 0.2:
+		var diff := wrapf(wish.angle() - float(player.charge_dir), -PI, PI)
+		player.charge_dir = float(player.charge_dir) + clampf(diff, -turn, turn)
+	player.facing = float(player.charge_dir)
+	player.face_left = cos(float(player.facing)) < -0.05
+	player.charge_accel = float(player.charge_accel) + dt
+	var step := float(card.get("accelInterval", 0.2))
+	var mul := float(card.get("speedMul", 1.1))
+	while float(player.charge_accel) >= step:
+		player.charge_accel = float(player.charge_accel) - step
+		player.charge_speed = float(player.charge_speed) * mul
+	player.pos += Vector2.from_angle(float(player.charge_dir)) * float(player.charge_speed) * dt
+	player.pos = _clamp_center(player.pos, float(player.radius))
+	_resolve_charge_hits(card)
+	player.charge_t = float(player.charge_t) - dt
+	if float(player.charge_t) <= 0.0:
+		player.charge_t = 0.0
+		_end_charge(card)
+
+func _resolve_charge_hits(card: Dictionary) -> void:
+	var now := {}
+	var ratio := float(card.get("hitDamageRatio", 0.6))
+	for e in enemies:
+		if e.hp <= 0.0:
+			continue
+		if player.pos.distance_to(e.pos) > float(player.radius) + float(e.radius):
+			continue
+		now[int(e.eid)] = true
+		if _charge_overlaps.has(int(e.eid)):
+			continue
+		e.contact_timer = float(e.contact_interval)
+		if float(player.hp) > float(e.hp):
+			e.hp = 0.0
+			effects.append({"type": "text", "pos": e.pos + Vector2(-8, -float(e.radius) - 12), "text": "击杀", "color": Color(1, 0.85, 0.4), "time": 0.6, "size": 18})
+		else:
+			var dmg := float(player.hp) * ratio
+			e.hp -= dmg
+			e.flash = float(ConfigDB.settings.get("hitFlashTime", 0.12))
+			effects.append({"type": "text", "pos": e.pos + Vector2(-8, -float(e.radius) - 12), "text": str(int(round(dmg))), "color": Color(1, 0.7, 0.35), "time": 0.6, "size": 16})
+			player.charge_dir = float(player.charge_dir) + PI
+			var away := Vector2.from_angle(float(player.charge_dir))
+			player.pos = e.pos + away * (float(e.radius) + float(player.radius) + 4.0)
+			player.pos = _clamp_center(player.pos, float(player.radius))
+			player.facing = float(player.charge_dir)
+		Sfx.play("hit")
+	_charge_overlaps = now
+
+func _end_charge(card: Dictionary) -> void:
+	var radius := float(card.get("endRadius", 100.0))
+	_charge_overlaps.clear()
+	for e in enemies:
+		if e.hp <= 0.0:
+			continue
+		var delta: Vector2 = e.pos - player.pos
+		if delta.length() > radius:
+			continue
+		if delta.length() < 1.0:
+			delta = Vector2.RIGHT
+		e.pos = _clamp_center(e.pos + delta.normalized() * 80.0, float(e.radius))
+	effects.append({"type": "ring", "pos": player.pos, "radius": radius, "time": 0.28, "max_time": 0.28})
+
+func _update_player(dt: float) -> void:
+	if float(player.get("charge_cd", 0.0)) > 0.0:
+		player.charge_cd = maxf(0.0, float(player.charge_cd) - dt)
+	var wish := _move_input()
+	if float(player.get("charge_t", 0.0)) > 0.0:
+		_update_charge(dt, wish)
+	elif wish.length() > 0.0:
+		var v := wish.normalized()
+		player.pos += v * float(player.move_speed) * dt
 		player.facing = v.angle()
 		if absf(v.x) > 0.05:
 			player.face_left = v.x < 0.0
+		var lim := _player_move_limits()
+		player.pos.x = clampf(player.pos.x, lim.position.x, lim.end.x)
+		player.pos.y = clampf(player.pos.y, lim.position.y, lim.end.y)
+	else:
+		var lim2 := _player_move_limits()
+		player.pos.x = clampf(player.pos.x, lim2.position.x, lim2.end.x)
+		player.pos.y = clampf(player.pos.y, lim2.position.y, lim2.end.y)
 	if player.hurt_flash > 0.0:
 		player.hurt_flash -= dt
-	var lim := _player_move_limits()
-	player.pos.x = clampf(player.pos.x, lim.position.x, lim.end.x)
-	player.pos.y = clampf(player.pos.y, lim.position.y, lim.end.y)
 	if player.invincible > 0.0:
 		player.invincible -= dt
+	if float(player.get("charge_t", 0.0)) > 0.0:
+		return
 	player.attack_timer -= dt
 	if player.attack_timer <= 0.0:
-		var target = null
-		var best_d: float = player.attack_range
-		for e in enemies:
-			var d: float = player.pos.distance_to(e.pos) - e.radius
-			if d <= best_d:
-				best_d = d
-				target = e
-		if target != null:
-			var a: float = (target.pos - player.pos).angle()
-			var spd: float = float(ConfigDB.player.projectileSpeed)
-			projectiles.append({
-				"pos": player.pos,
-				"vel": Vector2.from_angle(a) * spd,
-				"radius": float(ConfigDB.player.projectileRadius),
-				"damage": player.attack_damage,
-				"life": 2.0,
-			})
-			player.attack_timer = player.attack_interval
-			Sfx.play("attack")
-			player.facing = a
-			if absf(cos(a)) > 0.05:
-				player.face_left = cos(a) < 0.0
-			effects.append({"type": "muzzle", "pos": player.pos + Vector2.from_angle(a) * (player.radius + 8.0), "angle": a, "time": 0.09, "max_time": 0.09})
+		_try_player_attack()
+
+func _try_player_attack() -> void:
+	var targets: Array = []
+	for e in enemies:
+		if e.hp <= 0.0:
+			continue
+		if player.pos.distance_to(e.pos) - float(e.radius) <= float(player.attack_range):
+			targets.append(e)
+	if targets.is_empty():
+		return
+	targets.sort_custom(func(a, b): return player.pos.distance_squared_to(a.pos) < player.pos.distance_squared_to(b.pos))
+	var n := 1 + _effect_stacks("multishot")
+	var floor_ratio := float(ConfigDB.settings.get("bulletDamageFloor", 0.2))
+	var dmg := UpgradeRulesLib.shot_damage(float(player.attack_damage), n, floor_ratio)
+	var split_n := _effect_stacks("split")
+	var bounce_n := _effect_stacks("bounce")
+	var do_pierce := _effect_stacks("pierce") > 0
+	if do_pierce:
+		bounce_n = 0
+	var retain := 0.7
+	var falloff := 0.3
+	var bounce_card := _upgrade_by_id("bounce")
+	if not bounce_card.is_empty():
+		retain = float(bounce_card.get("retain", 0.7))
+	var pierce_card := _upgrade_by_id("pierce")
+	if not pierce_card.is_empty():
+		falloff = float(pierce_card.get("falloff", 0.3))
+	var speed := float(ConfigDB.player.projectileSpeed)
+	for i in n:
+		var tgt: Dictionary = targets[i % targets.size()]
+		var aim: float = (tgt.pos - player.pos).angle()
+		var used := 0
+		for j in i:
+			var prev: Dictionary = targets[j % targets.size()]
+			if int(prev.eid) == int(tgt.eid):
+				used += 1
+		var side := 0.0
+		if used > 0:
+			var step_n := float((used + 1) / 2)
+			side = 14.0 * step_n if used % 2 == 1 else -14.0 * step_n
+		var offset := Vector2.from_angle(aim + PI * 0.5) * side
+		_spawn_player_bullet(player.pos + offset, aim, speed, dmg, dmg, split_n, bounce_n, do_pierce, retain, falloff)
+	player.attack_timer = float(player.attack_interval)
+	var face: float = (targets[0].pos - player.pos).angle()
+	player.facing = face
+	if absf(cos(face)) > 0.05:
+		player.face_left = cos(face) < 0.0
+	Sfx.play("attack")
+	effects.append({"type": "muzzle", "pos": player.pos + Vector2.from_angle(face) * (float(player.radius) + 8.0), "angle": face, "time": 0.09, "max_time": 0.09})
+
+func _spawn_player_bullet(pos: Vector2, aim: float, speed: float, damage: float, split_basis: float, splits_left: int, bounces_left: int, pierce: bool, retain: float, falloff: float) -> void:
+	projectiles.append({
+		"pos": pos,
+		"vel": Vector2.from_angle(aim) * speed,
+		"radius": float(ConfigDB.player.projectileRadius),
+		"damage": damage,
+		"split_basis": split_basis,
+		"life": 4.5,
+		"team": "player",
+		"hit_ids": {},
+		"bounces_left": bounces_left,
+		"max_bounces": bounces_left,
+		"armed": false,
+		"pierce": pierce,
+		"splits_left": splits_left,
+		"has_split": false,
+		"retain": retain,
+		"falloff": falloff,
+	})
+
+
 
 func _update_spawning(dt: float) -> void:
 	floor_time += dt
@@ -790,12 +980,17 @@ func _update_spawning(dt: float) -> void:
 
 func _spawn_enemy(kind: String, at_pos = null) -> void:
 	var f: Dictionary = ConfigDB.floors[floor_index]
-	var is_boss := kind == "boss"
-	var base: Dictionary = ConfigDB.boss if is_boss else ConfigDB.enemies[kind]
+	var is_boss := kind == "boss" or kind == "boss_ranged"
+	var base: Dictionary = _kind_base(kind)
 	var pos: Vector2 = at_pos if at_pos != null else _find_spawn_pos(float(base.radius))
+	pos = _clamp_center(pos, float(base.radius))
 	var hp_mul := float(f.get("hpMultiplier", 1.0))
 	var dmg_mul := float(f.get("damageMultiplier", 1.0))
+	var slam_cfg: Dictionary = {}
+	if base.has("slam") and base.slam is Dictionary:
+		slam_cfg = (base.slam as Dictionary).duplicate(true)
 	var e := {
+		"eid": _next_eid,
 		"kind": kind,
 		"name": str(base.name),
 		"pos": pos,
@@ -812,9 +1007,19 @@ func _spawn_enemy(kind: String, at_pos = null) -> void:
 		"is_boss": is_boss,
 		"sprite": str(base.sprite),
 		"sprite_scale": float(base.get("spriteScale", 1.3)),
-		"slam": {"phase": "cooldown", "timer": float(ConfigDB.boss.slam.cooldown) * 0.5, "x": 0.0, "y": 0.0},
+		"ai": str(base.get("ai", "chase")),
+		"aggro_range": float(base.get("aggroRange", 0.0)),
+		"projectile_damage": float(base.get("projectileDamage", 0.0)) * dmg_mul,
+		"projectile_speed": float(base.get("projectileSpeed", 0.0)),
+		"projectile_radius": float(base.get("projectileRadius", 5.0)),
+		"attack_interval": float(base.get("attackInterval", 1.0)),
+		"attack_timer": randf() * 0.35,
+		"prefer_distance": float(base.get("preferDistance", 220.0)),
+		"slam_cfg": slam_cfg,
+		"slam": {"phase": "cooldown", "timer": float(slam_cfg.get("cooldown", 3.5)) * 0.5, "x": 0.0, "y": 0.0, "locked": false},
 		"spawn_age": 0.0,
 	}
+	_next_eid += 1
 	enemies.append(e)
 	if is_boss:
 		Sfx.play("boss_appear")
@@ -822,19 +1027,24 @@ func _spawn_enemy(kind: String, at_pos = null) -> void:
 		call_deferred("_shot_boss_when_visible")
 
 func _find_spawn_pos(radius: float) -> Vector2:
+	var area := _inner_rect()
 	var margin := float(ConfigDB.settings.get("spawnMargin", 24))
 	var min_d := float(ConfigDB.settings.get("minSpawnDistanceFromPlayer", 220))
-	for _i in range(20):
+	var lo := area.position + Vector2(margin + radius, margin + radius)
+	var hi := area.end - Vector2(margin + radius, margin + radius)
+	if hi.x <= lo.x or hi.y <= lo.y:
+		return _clamp_center(area.get_center(), radius)
+	for _i in range(24):
 		var side := randi() % 4
 		var p := Vector2.ZERO
 		match side:
-			0: p = Vector2(randf_range(margin, arena_size.x - margin), margin)
-			1: p = Vector2(randf_range(margin, arena_size.x - margin), arena_size.y - margin)
-			2: p = Vector2(margin, randf_range(margin, arena_size.y - margin))
-			_: p = Vector2(arena_size.x - margin, randf_range(margin, arena_size.y - margin))
+			0: p = Vector2(randf_range(lo.x, hi.x), lo.y)
+			1: p = Vector2(randf_range(lo.x, hi.x), hi.y)
+			2: p = Vector2(lo.x, randf_range(lo.y, hi.y))
+			_: p = Vector2(hi.x, randf_range(lo.y, hi.y))
 		if player.is_empty() or p.distance_to(player.pos) >= min_d:
 			return p
-	return Vector2(margin + radius, margin + radius)
+	return _clamp_center(area.get_center(), radius)
 
 func _hurt_player(dmg: float) -> void:
 	if player.invincible > 0.0 or player.hp <= 0.0:
@@ -850,71 +1060,226 @@ func _hurt_player(dmg: float) -> void:
 
 func _update_enemies(dt: float) -> void:
 	for e in enemies:
+		if e.hp <= 0.0:
+			continue
 		if e.flash > 0.0:
 			e.flash -= dt
 		e.spawn_age = float(e.get("spawn_age", 1.0)) + dt
 		if e.contact_timer > 0.0:
 			e.contact_timer -= dt
-		var d: float = e.pos.distance_to(player.pos)
 		e.anim += dt
-		e.moving = d > 1.0
-		if d > 1.0:
-			e.pos += (player.pos - e.pos) / d * e.move_speed * dt
-		e.pos.x = clampf(e.pos.x, e.radius, arena_size.x - e.radius)
-		e.pos.y = clampf(e.pos.y, e.radius, arena_size.y - e.radius)
-		if e.pos.distance_to(player.pos) <= e.radius + player.radius and e.contact_timer <= 0.0:
-			_hurt_player(e.contact_damage)
-			e.contact_timer = e.contact_interval
+		var delta: Vector2 = player.pos - e.pos
+		var dist := delta.length()
+		var ai := str(e.get("ai", "chase"))
+		e.moving = false
+		if ai == "ranged":
+			if dist <= float(e.aggro_range):
+				_enemy_try_shoot(e, dt)
+			elif dist > 1.0:
+				e.pos += delta / dist * float(e.move_speed) * dt
+				e.moving = true
+		elif ai == "ranged_boss":
+			var prefer := float(e.get("prefer_distance", 220.0))
+			if dist < prefer - 36.0 and dist > 1.0:
+				e.pos -= delta / dist * float(e.move_speed) * dt
+				e.moving = true
+			elif dist > prefer + 48.0 and dist > 1.0:
+				e.pos += delta / dist * float(e.move_speed) * dt
+				e.moving = true
+			if dist <= float(e.aggro_range):
+				_enemy_try_shoot(e, dt)
+		elif dist > 1.0:
+			e.pos += delta / dist * float(e.move_speed) * dt
+			e.moving = true
+		e.pos = _clamp_center(e.pos, float(e.radius))
+		if e.pos.distance_to(player.pos) <= float(e.radius) + float(player.radius) and e.contact_timer <= 0.0:
+			_hurt_player(float(e.contact_damage))
+			e.contact_timer = float(e.contact_interval)
 		if e.is_boss:
 			_update_boss_slam(e, dt)
 
+func _enemy_try_shoot(e: Dictionary, dt: float) -> void:
+	e.attack_timer = float(e.get("attack_timer", 0.0)) - dt
+	if float(e.attack_timer) > 0.0:
+		return
+	e.attack_timer = float(e.attack_interval)
+	var aim: float = (player.pos - e.pos).angle()
+	projectiles.append({
+		"pos": e.pos,
+		"vel": Vector2.from_angle(aim) * float(e.projectile_speed),
+		"radius": float(e.projectile_radius),
+		"damage": float(e.projectile_damage),
+		"life": 6.0,
+		"team": "enemy",
+	})
+
 func _update_boss_slam(b: Dictionary, dt: float) -> void:
-	var cfg: Dictionary = ConfigDB.boss.slam
+	var cfg: Dictionary = b.get("slam_cfg", {})
+	if cfg.is_empty():
+		return
 	var s: Dictionary = b.slam
-	s.timer -= dt
+	s.timer = float(s.timer) - dt
 	if s.phase == "cooldown":
 		if s.timer <= 0.0:
 			s.phase = "telegraph"
 			s.timer = float(cfg.telegraphTime)
+			s.locked = str(cfg.get("aim", "self")) == "player"
+			if bool(s.locked):
+				s.x = player.pos.x
+				s.y = player.pos.y
+			else:
+				s.x = b.pos.x
+				s.y = b.pos.y
 			Sfx.play("boss_telegraph")
 	elif s.phase == "telegraph":
-		if s.timer <= 0.0:
+		if not bool(s.get("locked", false)):
 			s.x = b.pos.x
 			s.y = b.pos.y
-			var center := Vector2(s.x, s.y)
-			var dmg_mul := float(ConfigDB.floors[floor_index].get("damageMultiplier", 1.0))
-			if player.pos.distance_to(center) <= float(cfg.radius) + player.radius:
-				_hurt_player(float(cfg.damage) * dmg_mul)
+		if s.timer <= 0.0:
+			var center := Vector2(float(s.x), float(s.y))
+			var dmg := float(cfg.damage) * float(ConfigDB.floors[floor_index].get("damageMultiplier", 1.0))
+			if player.pos.distance_to(center) <= float(cfg.radius) + float(player.radius):
+				_hurt_player(dmg)
 			effects.append({"type": "ring", "pos": center, "radius": float(cfg.radius), "time": 0.35, "max_time": 0.35})
 			Sfx.play("boss_slam")
 			s.phase = "cooldown"
 			s.timer = float(cfg.cooldown)
 
+func _outside_inner(pos: Vector2, area: Rect2) -> bool:
+	return pos.x < area.position.x or pos.y < area.position.y or pos.x > area.end.x or pos.y > area.end.y
+
+func _reflect_wall(p: Dictionary, area: Rect2) -> void:
+	if p.pos.x < area.position.x:
+		p.pos.x = area.position.x
+		p.vel.x = absf(float(p.vel.x))
+	elif p.pos.x > area.end.x:
+		p.pos.x = area.end.x
+		p.vel.x = -absf(float(p.vel.x))
+	if p.pos.y < area.position.y:
+		p.pos.y = area.position.y
+		p.vel.y = absf(float(p.vel.y))
+	elif p.pos.y > area.end.y:
+		p.pos.y = area.end.y
+		p.vel.y = -absf(float(p.vel.y))
+
+func _reflect_off_enemy(p: Dictionary, e: Dictionary) -> void:
+	var n: Vector2 = p.pos - e.pos
+	if n.length() < 0.001:
+		n = -p.vel
+	n = n.normalized()
+	if p.vel.dot(n) < 0.0:
+		p.vel = p.vel.bounce(n)
+	p.pos = e.pos + n * (float(e.radius) + float(p.radius) + 1.0)
+
+func _try_split(p: Dictionary, hit: Dictionary, spawned: Array) -> void:
+	if bool(p.get("has_split", false)) or int(p.get("splits_left", 0)) <= 0:
+		return
+	var others: Array = []
+	for o in enemies:
+		if o.hp <= 0.0 or int(o.eid) == int(hit.eid):
+			continue
+		others.append(o)
+	if others.is_empty():
+		return
+	others.sort_custom(func(a, b): return p.pos.distance_squared_to(a.pos) < p.pos.distance_squared_to(b.pos))
+	var angles: Array = []
+	if others.size() == 1:
+		var base_ang: float = (others[0].pos - p.pos).angle()
+		angles = [base_ang - 0.28, base_ang + 0.28]
+	else:
+		angles = [(others[0].pos - p.pos).angle(), (others[1].pos - p.pos).angle()]
+	var floor_ratio := float(ConfigDB.settings.get("bulletDamageFloor", 0.2))
+	var child_dmg := UpgradeRulesLib.split_child_damage(float(p.split_basis), float(player.attack_damage), floor_ratio)
+	var speed: float = p.vel.length()
+	var ignore := {int(hit.eid): true}
+	for ang in angles:
+		spawned.append({
+			"pos": p.pos,
+			"vel": Vector2.from_angle(float(ang)) * speed,
+			"radius": float(p.radius),
+			"damage": child_dmg,
+			"split_basis": child_dmg,
+			"life": 4.5,
+			"team": "player",
+			"hit_ids": ignore.duplicate(),
+			"bounces_left": int(p.max_bounces),
+			"max_bounces": int(p.max_bounces),
+			"armed": false,
+			"pierce": bool(p.pierce),
+			"splits_left": int(p.splits_left) - 1,
+			"has_split": false,
+			"retain": float(p.retain),
+			"falloff": float(p.falloff),
+		})
+	p.has_split = true
+
+func _hit_enemy_with_bullet(p: Dictionary, e: Dictionary, hit_flash: float, spawned: Array) -> void:
+	var dealt := UpgradeRulesLib.floor_damage(float(p.damage), float(player.attack_damage), float(ConfigDB.settings.get("bulletDamageFloor", 0.2)))
+	e.hp -= dealt
+	e.flash = hit_flash
+	effects.append({"type": "text", "pos": p.pos + Vector2(-6, -float(e.radius) - 10), "text": str(int(round(dealt))), "color": Color(1, 0.96, 0.62), "time": 0.6, "size": 16})
+	effects.append({"type": "spark", "pos": p.pos, "time": 0.22, "max_time": 0.22})
+	Sfx.play("hit")
+	_try_split(p, e, spawned)
+	if bool(p.get("pierce", false)):
+		var nxt := UpgradeRulesLib.pierce_next(float(p.damage), float(p.falloff), float(player.attack_damage), float(ConfigDB.settings.get("bulletDamageFloor", 0.2)))
+		p.damage = nxt
+		p.split_basis = nxt
+		p.hit_ids[int(e.eid)] = true
+		return
+	if int(p.get("max_bounces", 0)) > 0 and int(p.get("bounces_left", 0)) > 0:
+		_reflect_off_enemy(p, e)
+		p.armed = true
+		p.hit_ids[int(e.eid)] = true
+		return
+	p.life = 0.0
+
 func _update_projectiles(dt: float) -> void:
 	var hit_flash := float(ConfigDB.settings.get("hitFlashTime", 0.12))
+	var area := _inner_rect()
+	var spawned: Array = []
 	for p in projectiles:
 		p.pos += p.vel * dt
 		p.life -= dt
-		if p.pos.x < 0 or p.pos.y < 0 or p.pos.x > arena_size.x or p.pos.y > arena_size.y:
-			p.life = 0.0
-		for e in enemies:
-			if e.hp <= 0.0:
-				continue
-			if p.pos.distance_to(e.pos) <= p.radius + e.radius:
-				e.hp -= p.damage
-				e.flash = hit_flash
-				effects.append({"type": "text", "pos": p.pos + Vector2(-6, -e.radius - 10), "text": str(int(round(p.damage))), "color": Color(1, 0.96, 0.62), "time": 0.6, "size": 16})
+		if str(p.get("team", "player")) == "enemy":
+			if _outside_inner(p.pos, area):
+				p.life = 0.0
+			elif player.pos.distance_to(p.pos) <= float(p.radius) + float(player.radius):
+				_hurt_player(float(p.damage))
 				effects.append({"type": "spark", "pos": p.pos, "time": 0.22, "max_time": 0.22})
 				Sfx.play("hit")
 				p.life = 0.0
+			continue
+		for e in enemies:
+			if p.life <= 0.0 or e.hp <= 0.0:
+				continue
+			if p.hit_ids.has(int(e.eid)):
+				continue
+			if p.pos.distance_to(e.pos) <= float(p.radius) + float(e.radius):
+				_hit_enemy_with_bullet(p, e, hit_flash, spawned)
 				break
+		if p.life <= 0.0:
+			continue
+		if _outside_inner(p.pos, area):
+			if bool(p.get("armed", false)) and int(p.get("bounces_left", 0)) > 0 and not bool(p.get("pierce", false)):
+				_reflect_wall(p, area)
+				p.damage = UpgradeRulesLib.bounce_damage(float(p.damage), float(p.retain), float(player.attack_damage), float(ConfigDB.settings.get("bulletDamageFloor", 0.2)))
+				p.bounces_left = int(p.bounces_left) - 1
+				p.hit_ids = {}
+			else:
+				p.life = 0.0
+	for extra in spawned:
+		projectiles.append(extra)
 	projectiles = projectiles.filter(func(p): return p.life > 0.0)
 	for e in enemies:
 		if e.hp <= 0.0:
+			if e.is_boss:
+				player.boss_kills_floor = int(player.get("boss_kills_floor", 0)) + 1
 			kills += 1
 			Sfx.play("boss_death" if e.is_boss else "enemy_death")
 			effects.append({"type": "death", "pos": e.pos, "sprite": e.sprite, "scale": e.sprite_scale, "radius": e.radius, "color": _enemy_color(e), "seed": randf() * TAU, "time": 0.45 if not e.is_boss else 0.9, "max_time": 0.45 if not e.is_boss else 0.9})
 	enemies = enemies.filter(func(e): return e.hp > 0.0)
+
 
 func _update_effects(dt: float) -> void:
 	for fx in effects:
@@ -924,6 +1289,11 @@ func _update_effects(dt: float) -> void:
 	effects = effects.filter(func(fx): return fx.time > 0.0)
 
 func _on_floor_cleared() -> void:
+	var per_floor := int(ConfigDB.settings.get("corePerFloor", 1))
+	var per_boss := int(ConfigDB.settings.get("corePerBoss", 1))
+	var bosses := int(player.get("boss_kills_floor", 0))
+	player.cores = int(player.get("cores", 0)) + per_floor + bosses * per_boss
+	player.boss_kills_floor = 0
 	if floor_index >= ConfigDB.floors.size() - 1:
 		state = State.VICTORY
 		_show_end(true)
@@ -932,7 +1302,9 @@ func _on_floor_cleared() -> void:
 			call_deferred("_maybe_shot", "04_victory")
 		return
 	state = State.UPGRADE
-	_show_upgrade()
+	upgrade_boss_mul = float(ConfigDB.settings.get("bossEffectWeightMul", 1.5)) if bool(ConfigDB.floors[floor_index].get("isBoss", false)) else 1.0
+	current_choices = pick_choices()
+	_present_upgrade()
 	Sfx.play("floor_clear")
 	if autoplay:
 		autoplay_timer = 0.0
@@ -1022,22 +1394,110 @@ func pick_choices() -> Array:
 	if run_deck.is_empty():
 		push_warning("本局牌组为空，层间三选一没有可选项")
 		return []
-	# 抽完不从本局牌组移除。同一张可以再次出现，这是原型现状，不是这版新确认的规则。
-	var n: int = mini(int(ConfigDB.settings.get("upgradeChoices", 3)), run_deck.size())
-	return UpgradeRulesLib.weighted_sample(run_deck, n)
+	var pool: Array = UpgradeRulesLib.adjusted_cards(run_deck, player, upgrade_boss_mul)
+	var n: int = mini(int(ConfigDB.settings.get("upgradeChoices", 3)), pool.size())
+	return UpgradeRulesLib.weighted_sample(pool, n)
 
 func apply_upgrade(u: Dictionary) -> void:
 	UpgradeRulesLib.apply(player, u)
 	picked_upgrades.append(u)
 
-func choose_upgrade(i: int) -> void:
+func choose_upgrade(i: int) -> bool:
+	if state != State.UPGRADE:
+		return false
+	if i < 0 or i >= current_choices.size():
+		return false
+	var card: Dictionary = current_choices[i]
+	var reason := UpgradeRulesLib.can_take(player, card, int(ConfigDB.settings.get("slotCount", 10)))
+	if reason != "":
+		_set_upgrade_notice(_take_reason_text(reason))
+		if i < choice_buttons.size():
+			_shake_control(choice_buttons[i])
+		return false
+	apply_upgrade(card)
+	Sfx.play("upgrade_pick")
+	start_floor(floor_index + 1)
+	return true
+
+func skip_upgrade() -> void:
+	if state != State.UPGRADE:
+		return
+	Sfx.play("ui_click")
+	start_floor(floor_index + 1)
+
+func _take_reason_text(reason: String) -> String:
+	match reason:
+		"full":
+			return "槽位已满"
+		"exclusive":
+			return "先移除互斥的卡"
+		"capped":
+			return "这张已经满了"
+		_:
+			return "现在不能选"
+
+func _set_upgrade_notice(msg: String) -> void:
+	if note_label:
+		note_label.text = msg
+		note_label.add_theme_color_override("font_color", Color(0.72, 0.16, 0.12))
+
+func _shake_control(c: Control) -> void:
+	if c == null or not is_instance_valid(c):
+		return
+	c.pivot_offset = c.size * 0.5
+	var tw := create_tween()
+	tw.tween_property(c, "rotation", deg_to_rad(3.0), 0.04)
+	tw.tween_property(c, "rotation", deg_to_rad(-3.0), 0.05)
+	tw.tween_property(c, "rotation", deg_to_rad(2.0), 0.04)
+	tw.tween_property(c, "rotation", 0.0, 0.04)
+
+func reroll_choice(i: int) -> void:
 	if state != State.UPGRADE:
 		return
 	if i < 0 or i >= current_choices.size():
 		return
-	apply_upgrade(current_choices[i])
-	Sfx.play("upgrade_pick")
-	start_floor(floor_index + 1)
+	var cost := int(ConfigDB.settings.get("rerollCost", 1))
+	if int(player.get("cores", 0)) < cost:
+		_set_upgrade_notice("核心不足")
+		return
+	var banned: Array = []
+	for j in current_choices.size():
+		if j != i:
+			banned.append(str(current_choices[j].get("id", "")))
+	var current_id := str(current_choices[i].get("id", ""))
+	var pool: Array = UpgradeRulesLib.adjusted_cards(run_deck, player, upgrade_boss_mul)
+	var fresh: Array = []
+	var fallback: Array = []
+	for c in pool:
+		var cid := str(c.get("id", ""))
+		if banned.has(cid):
+			continue
+		fallback.append(c)
+		if cid != current_id:
+			fresh.append(c)
+	var picked: Array = UpgradeRulesLib.weighted_sample(fresh if not fresh.is_empty() else fallback, 1)
+	if picked.is_empty():
+		_set_upgrade_notice("没有别的卡")
+		return
+	player.cores = int(player.cores) - cost
+	current_choices[i] = picked[0]
+	Sfx.play("ui_click")
+	_present_upgrade()
+
+func discard_slot_at(index: int) -> void:
+	if state != State.UPGRADE:
+		return
+	var cost := int(ConfigDB.settings.get("discardCost", 1))
+	if int(player.get("cores", 0)) < cost:
+		_set_upgrade_notice("核心不足")
+		return
+	if index < 0 or index >= player.slots.size():
+		return
+	UpgradeRulesLib.discard_slot(player, index)
+	player.cores = int(player.cores) - cost
+	_buff_signature = ""
+	Sfx.play("ui_click")
+	_present_upgrade()
 
 # ---------------------------------------------------------------- HUD
 
@@ -1092,7 +1552,7 @@ func _build_hud() -> void:
 	floor_box.add_child(fl)
 	hud_nodes.floor = fl
 	var dots := HBoxContainer.new()
-	dots.add_theme_constant_override("separation", 5)
+	dots.add_theme_constant_override("separation", 3)
 	floor_box.add_child(dots)
 	hud_nodes.dots = dots
 
@@ -1198,7 +1658,7 @@ func _build_hud() -> void:
 	# 楼层进度点
 	for i in range(ConfigDB.floors.size()):
 		var d := Panel.new()
-		d.custom_minimum_size = Vector2(16, 8)
+		d.custom_minimum_size = Vector2(8, 6)
 		dots.add_child(d)
 	hud_floor = fl
 	hud_remain = rem
@@ -1250,6 +1710,7 @@ func _update_hud() -> void:
 		hud_nodes.hp.text = "生命：—"
 		hud_nodes.hp_bar.value = 0
 		hud_nodes.floor_bar.value = 0
+		_refresh_charge_button()
 		_update_buff_chips()
 		return
 	var f: Dictionary = ConfigDB.floors[floor_index]
@@ -1266,12 +1727,27 @@ func _update_hud() -> void:
 	var low: bool = player.hp / player.max_hp <= float(ConfigDB.settings.get("lowHpRatio", 0.3))
 	hud_nodes.hp_bar.add_theme_stylebox_override("fill", hud_nodes.hp_fill_low if low else hud_nodes.hp_fill_normal)
 	hud_nodes.hp.add_theme_color_override("font_color", Color(1, 0.6, 0.35) if low else Color(0.95, 0.93, 0.9))
+	_refresh_charge_button()
 	_update_buff_chips()
 
+func _hud_card_list() -> Array:
+	var list: Array = []
+	if player.is_empty() or not (player.get("slots") is Array):
+		return list
+	for s in player.slots:
+		var u: Dictionary = _upgrade_by_id(str(s.get("id", ""))).duplicate(true)
+		if u.is_empty():
+			continue
+		u.name = UpgradeRulesLib.slot_label(s)
+		u.id = u.name
+		list.append(u)
+	return list
+
 func _update_buff_chips() -> void:
+	var shown_cards := _hud_card_list()
 	var sig := ""
-	for u in picked_upgrades:
-		sig += str(u.id) + ","
+	for u in shown_cards:
+		sig += str(u.name) + ","
 	if sig == _buff_signature and hud_nodes.has("chips_built"):
 		return
 	_buff_signature = sig
@@ -1281,11 +1757,10 @@ func _update_buff_chips() -> void:
 	for c in chips.get_children():
 		chips.remove_child(c)
 		c.queue_free()
-	hud_nodes.buff_none.visible = picked_upgrades.is_empty()
-	# 同名强化合并显示 ×N
+	hud_nodes.buff_none.visible = shown_cards.is_empty()
 	var order: Array = []
 	var counts: Dictionary = {}
-	for u in picked_upgrades:
+	for u in shown_cards:
 		var id := str(u.id)
 		if not counts.has(id):
 			order.append(u)
@@ -1684,55 +2159,39 @@ func _show_home() -> void:
 	_menu_was_portrait = portrait
 	title_label.text = "俯视角爬塔原型"
 	title_label.add_theme_font_size_override("font_size", 56 if portrait else 38)
-	body_label.text = "一层一层往上打，活下来并清完每一层的怪物。开局前可查看本局牌组。"
+	body_label.text = "一层一层往上打，清完每一层的怪物。清层后选一张卡，也可以跳过。"
 	body_label.add_theme_font_size_override("font_size", 27 if portrait else 16)
 	_clear_extra()
 	extra_box.visible = true
 	extra_box.add_child(HSeparator.new())
-	extra_box.add_child(_info_row("目标", "打完第 %d 层即通关（暂定）" % ConfigDB.floors.size()))
-	extra_box.add_child(_info_row("操作", "键盘或触屏拖动移动 · 自动攻击 · 清层后三选一"))
+	extra_box.add_child(_info_row("目标", "打完第 %d 层即通关" % ConfigDB.floors.size()))
+	extra_box.add_child(_info_row("操作", "键盘移动，或按住屏幕出现摇杆。靠近敌人会自动攻击。"))
 	extra_box.add_child(_info_row("声音", "点开始后出声 · 战斗中按 M 或右上角静音"))
-	extra_box.add_child(_info_row("本局牌组", _deck_summary()))
-	if portrait:
-		var route := GridContainer.new()
-		route.columns = 3
-		route.add_theme_constant_override("h_separation", 10)
-		route.add_theme_constant_override("v_separation", 10)
-		route.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		for i in range(ConfigDB.floors.size()):
-			var f: Dictionary = ConfigDB.floors[i]
-			var chip := PanelContainer.new()
-			chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			chip.custom_minimum_size = Vector2(0, 76.0 if get_viewport().get_visible_rect().size.y < 1300.0 else 104.0)
-			var boss: bool = bool(f.get("isBoss", false))
-			chip.add_theme_stylebox_override("panel", _chip_style(Color(0.95, 0.82, 0.8) if boss else Color(0.86, 0.86, 0.9), Color(0.75, 0.3, 0.25) if boss else Color(0.6, 0.58, 0.62)))
-			var lab := _mk_label("%d%s" % [i + 1, " Boss" if boss else ""], 30, Color(0.18, 0.14, 0.12))
-			lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			chip.add_child(lab)
-			route.add_child(chip)
-		extra_box.add_child(route)
-	else:
-		var route2 := HBoxContainer.new()
-		route2.alignment = BoxContainer.ALIGNMENT_CENTER
-		route2.add_theme_constant_override("separation", 6)
-		route2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		for i in range(ConfigDB.floors.size()):
-			var f2: Dictionary = ConfigDB.floors[i]
-			var chip2 := PanelContainer.new()
-			var boss2: bool = bool(f2.get("isBoss", false))
-			chip2.add_theme_stylebox_override("panel", _chip_style(Color(0.95, 0.82, 0.8) if boss2 else Color(0.86, 0.86, 0.9), Color(0.75, 0.3, 0.25) if boss2 else Color(0.6, 0.58, 0.62)))
-			chip2.add_child(_mk_label("%d%s" % [i + 1, " Boss" if boss2 else ""], 15, Color(0.18, 0.14, 0.12)))
-			route2.add_child(chip2)
-			if i < ConfigDB.floors.size() - 1:
-				route2.add_child(_mk_label("›", 18, Color(0.4, 0.35, 0.32)))
-		extra_box.add_child(route2)
-	note_label.text = "玩法验证用原型 · 建议数值仍是暂定，见 data/"
+	extra_box.add_child(_info_row("选卡", "十个卡槽。效果卡叠在同一个槽里。"))
+	var route := GridContainer.new()
+	route.columns = 5
+	route.add_theme_constant_override("h_separation", 8 if portrait else 6)
+	route.add_theme_constant_override("v_separation", 8 if portrait else 6)
+	route.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for i in range(ConfigDB.floors.size()):
+		var f: Dictionary = ConfigDB.floors[i]
+		var chip := PanelContainer.new()
+		chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		chip.custom_minimum_size = Vector2(0, 64.0 if portrait else 0.0)
+		var boss: bool = bool(f.get("isBoss", false))
+		chip.add_theme_stylebox_override("panel", _chip_style(Color(0.95, 0.82, 0.8) if boss else Color(0.86, 0.86, 0.9), Color(0.75, 0.3, 0.25) if boss else Color(0.6, 0.58, 0.62)))
+		var lab := _mk_label("%d%s" % [i + 1, " Boss" if boss else ""], 22 if portrait else 15, Color(0.18, 0.14, 0.12))
+		lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		chip.add_child(lab)
+		route.add_child(chip)
+	extra_box.add_child(route)
+	note_label.text = "玩法验证用原型"
 	note_label.add_theme_font_size_override("font_size", 21 if portrait else 13)
 	choices_box.visible = false
 	_apply_menu_chrome_for_window()
-	_set_buttons("开始爬塔", "局外配卡")
-	collection_btn.visible = true
+	_set_buttons("开始爬塔")
+	collection_btn.visible = false
 	_sync_panel_bg()
 	if not primary_btn.pressed.is_connected(_on_primary_pressed):
 		primary_btn.pressed.connect(_on_primary_pressed)
@@ -2250,6 +2709,11 @@ func _window_is_taller_than_base() -> bool:
 	return ws.x / ws.y < MENU_ZOOM_MAX_WINDOW_RATIO
 
 func _apply_menu_chrome_for_window() -> void:
+	if state == State.UPGRADE:
+		var w := minf(900.0, _view_size().x - 24.0)
+		panel.custom_minimum_size = Vector2(w, 0)
+		panel.clip_contents = false
+		return
 	var portrait := _window_is_portrait() and _is_menu_state()
 	# 竖屏宽度交给 _portrait_fill_panel_height（接近满宽）；这里只恢复横屏最小宽
 	if not portrait:
@@ -2648,7 +3112,7 @@ func _sync_panel_bg() -> void:
 		panel_bg.size = panel.size + pad * 2.0
 	_apply_menu_zoom()
 
-# —— 第 9 轮：虚拟摇杆（仅触屏 / 曾出现触屏事件时显示；键盘 WASD 仍可用）——
+# 虚拟摇杆跟着手指出现，不固定在角落。键盘 WASD 仍然可用。
 func _build_joystick() -> void:
 	var hud: CanvasLayer = get_node("HUD")
 	joy_root = Control.new()
@@ -2658,11 +3122,69 @@ func _build_joystick() -> void:
 	joy_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	joy_root.z_index = 30
 	hud.add_child(joy_root)
-	joy_base = _make_joy_disc(JOY_RADIUS, Color(0.12, 0.12, 0.16, 0.42), Color(1, 1, 1, 0.38))
-	joy_knob = _make_joy_disc(JOY_KNOB_RADIUS, Color(0.9, 0.9, 0.94, 0.72), Color(1, 1, 1, 0.55))
+	joy_base = _make_joy_disc(JOY_RADIUS, Color(0.12, 0.12, 0.16, 0.45), Color(1, 1, 1, 0.55))
+	joy_knob = _make_joy_disc(JOY_KNOB_RADIUS, Color(0.95, 0.95, 0.98, 0.88), Color(1, 1, 1, 0.7))
 	joy_root.add_child(joy_base)
 	joy_root.add_child(joy_knob)
-	_layout_joystick()
+
+func _build_charge_button() -> void:
+	var hud: CanvasLayer = get_node("HUD")
+	charge_btn = Button.new()
+	charge_btn.name = "ChargeButton"
+	charge_btn.text = "冲撞"
+	charge_btn.visible = false
+	charge_btn.focus_mode = Control.FOCUS_NONE
+	charge_btn.z_index = 40
+	charge_btn.custom_minimum_size = Vector2(136, 64)
+	charge_btn.add_theme_font_size_override("font_size", 26)
+	charge_btn.add_theme_color_override("font_color", Color(0.15, 0.08, 0.02))
+	charge_btn.add_theme_color_override("font_hover_color", Color(0.15, 0.08, 0.02))
+	charge_btn.add_theme_color_override("font_pressed_color", Color(0.15, 0.08, 0.02))
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(1.0, 0.72, 0.28, 0.95)
+	normal.border_color = Color(0.45, 0.22, 0.05)
+	normal.set_border_width_all(3)
+	normal.set_corner_radius_all(12)
+	var pressed := normal.duplicate()
+	pressed.bg_color = Color(0.95, 0.5, 0.16, 0.98)
+	charge_btn.add_theme_stylebox_override("normal", normal)
+	charge_btn.add_theme_stylebox_override("hover", normal)
+	charge_btn.add_theme_stylebox_override("pressed", pressed)
+	charge_btn.add_theme_stylebox_override("disabled", normal)
+	charge_btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	charge_btn.pressed.connect(_try_start_charge)
+	hud.add_child(charge_btn)
+
+func _layout_charge_button() -> void:
+	if charge_btn == null:
+		return
+	var vp := _view_size()
+	var sz := Vector2(148, 68)
+	charge_btn.size = sz
+	charge_btn.position = Vector2(vp.x - sz.x - 18.0, vp.y - sz.y - 18.0)
+
+func _refresh_charge_button() -> void:
+	if charge_btn == null:
+		return
+	_layout_charge_button()
+	var show := state == State.PLAYING and not player.is_empty() and _effect_stacks("charge") > 0
+	charge_btn.visible = show
+	if not show:
+		return
+	if float(player.get("charge_t", 0.0)) > 0.0:
+		charge_btn.text = "冲撞中"
+		charge_btn.disabled = true
+	elif float(player.get("charge_cd", 0.0)) > 0.0:
+		charge_btn.text = "冷却 %d" % int(ceil(float(player.charge_cd)))
+		charge_btn.disabled = true
+	else:
+		charge_btn.text = "冲撞"
+		charge_btn.disabled = false
+
+func _over_charge_button(pos: Vector2) -> bool:
+	if charge_btn == null or not charge_btn.visible:
+		return false
+	return charge_btn.get_global_rect().grow(8.0).has_point(pos)
 
 func _make_joy_disc(radius: float, fill: Color, border: Color) -> Panel:
 	var p := Panel.new()
@@ -2672,7 +3194,7 @@ func _make_joy_disc(radius: float, fill: Color, border: Color) -> Panel:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = fill
 	sb.border_color = border
-	sb.set_border_width_all(3)
+	sb.set_border_width_all(4)
 	sb.set_corner_radius_all(int(radius))
 	p.add_theme_stylebox_override("panel", sb)
 	return p
@@ -2686,197 +3208,247 @@ func _view_size() -> Vector2:
 func _portrait_combat_layout() -> bool:
 	return _window_is_portrait() and not _is_menu_state()
 
-var _joy_layout_key: String = ""   # 上次布局时的画布尺寸与朝向；没变就不重排，避免按住时摇杆头被拉回中心
-
-func _layout_joystick(force: bool = false) -> void:
-	if joy_base == null or joy_knob == null:
-		return
-	# 只在画布尺寸或朝向变化时重算位置
-	var key := "%s|%s" % [str(_view_size()), str(_portrait_combat_layout())]
-	if not force and key == _joy_layout_key and joy_origin != Vector2.ZERO:
-		return
-	_joy_layout_key = key
-	if _portrait_combat_layout():
-		# 竖屏战斗：摇杆放在竞技场下方的空区，靠下、偏左，拇指容易够到，也不挡角色和怪物
-		var vp := _view_size()
-		var r := JOY_RADIUS * 1.25
-		joy_origin = Vector2(JOY_PAD + r + 30.0, vp.y - JOY_PAD - r - 60.0)
-	else:
-		joy_origin = Vector2(JOY_PAD + JOY_RADIUS, canvas_size.y - JOY_PAD - JOY_RADIUS)
-	joy_base.position = joy_origin - Vector2(JOY_RADIUS, JOY_RADIUS)
-	# 重排后若仍在按住，按当前 joy_vector 恢复摇杆头偏移；否则回到中心
-	if joy_touch_index >= 0:
-		var knob_delta := joy_vector * (JOY_RADIUS - 4.0)
-		joy_knob.position = joy_origin + knob_delta - Vector2(JOY_KNOB_RADIUS, JOY_KNOB_RADIUS)
-	else:
-		joy_knob.position = joy_origin - Vector2(JOY_KNOB_RADIUS, JOY_KNOB_RADIUS)
-
-func _should_show_joystick() -> bool:
-	if state != State.PLAYING:
-		return false
+func _joystick_allowed() -> bool:
 	if DisplayServer.is_touchscreen_available():
 		return true
-	if OS.has_feature("mobile"):
-		return true
-	if OS.has_feature("web") and (_window_is_portrait() or _touch_input_seen):
+	if OS.has_feature("mobile") or OS.has_feature("web"):
 		return true
 	return _touch_input_seen
+
+func _begin_float_joy(pos: Vector2, index: int) -> void:
+	if not _joystick_allowed():
+		return
+	if pos.y < hud_height + 4.0:
+		return
+	if _over_charge_button(pos):
+		return
+	var vp := _view_size()
+	joy_origin = Vector2(
+		clampf(pos.x, JOY_RADIUS + 8.0, vp.x - JOY_RADIUS - 8.0),
+		clampf(pos.y, hud_height + JOY_RADIUS + 8.0, vp.y - JOY_RADIUS - 8.0)
+	)
+	joy_touch_index = index
+	joy_vector = Vector2.ZERO
+	joy_root.visible = true
+	_place_joy_widgets()
+	get_viewport().set_input_as_handled()
+
+func _place_joy_widgets() -> void:
+	if joy_base == null or joy_knob == null:
+		return
+	joy_base.position = joy_origin - Vector2(JOY_RADIUS, JOY_RADIUS)
+	var max_len := JOY_RADIUS - 8.0
+	var delta := joy_vector * max_len
+	joy_knob.position = joy_origin + delta - Vector2(JOY_KNOB_RADIUS, JOY_KNOB_RADIUS)
+
+func _layout_joystick(force: bool = false) -> void:
+	if joy_touch_index >= 0:
+		_place_joy_widgets()
+
+func _should_show_joystick() -> bool:
+	return state == State.PLAYING and joy_touch_index >= 0
 
 func _update_joystick_visibility() -> void:
 	if joy_root == null:
 		return
-	var want := _should_show_joystick()
-	joy_root.visible = want
-	if want:
-		_layout_joystick()
-	else:
+	if state != State.PLAYING:
 		_reset_joystick()
-
-func _joy_hit(pos: Vector2) -> bool:
-	# 左下角大热区，避免字母盒/缩放后点不准
-	if _portrait_combat_layout():
-		# 只在竞技场下方的空区响应，竞技场内的触摸不触发摇杆
-		var vp := _view_size()
-		return pos.y >= canvas_size.y + 8.0 and pos.y <= vp.y and pos.x <= vp.x * 0.7
-	if pos.x <= canvas_size.x * 0.5 and pos.y >= canvas_size.y * 0.55:
-		return true
-	return pos.distance_to(joy_origin) <= JOY_RADIUS * 1.8
 
 func _joy_set_from_pos(pos: Vector2) -> void:
 	var delta := pos - joy_origin
-	var max_len := JOY_RADIUS - 4.0
+	var max_len := JOY_RADIUS - 8.0
 	if delta.length() > max_len:
 		delta = delta.normalized() * max_len
-	joy_knob.position = joy_origin + delta - Vector2(JOY_KNOB_RADIUS, JOY_KNOB_RADIUS)
 	joy_vector = delta / max_len
-	if joy_vector.length() > 0.001:
-		joy_vector = joy_vector.normalized() * clampf(joy_vector.length(), 0.0, 1.0)
+	_place_joy_widgets()
 
 func _reset_joystick() -> void:
 	joy_touch_index = -1
 	joy_vector = Vector2.ZERO
-	if joy_knob != null and joy_origin != Vector2.ZERO:
-		joy_knob.position = joy_origin - Vector2(JOY_KNOB_RADIUS, JOY_KNOB_RADIUS)
+	if joy_root != null:
+		joy_root.visible = false
 
-# 当前属性 → 选了这个强化之后的属性（只用于显示）
 func _upgrade_preview(u: Dictionary) -> String:
 	return str(UpgradeRulesLib.preview_text(player, u))
 
 func _show_upgrade() -> void:
-	_reset_joystick()
-	_update_joystick_visibility()
 	current_choices = pick_choices()
+	_present_upgrade()
+
+func _present_upgrade() -> void:
+	_reset_joystick()
 	_set_menu_backdrop(false)
+	_set_panel_compact(true)
 	overlay.visible = true
 	_panel_colors(Color(0.16, 0.12, 0.1))
+	var w := minf(900.0, _view_size().x - 24.0)
+	panel.custom_minimum_size = Vector2(w, 0)
 	title_label.text = "%s 已清除" % str(ConfigDB.floors[floor_index].name)
-	title_label.add_theme_font_size_override("font_size", 32)
+	title_label.add_theme_font_size_override("font_size", 28)
 	var nxt: Dictionary = ConfigDB.floors[mini(floor_index + 1, ConfigDB.floors.size() - 1)]
-	body_label.text = "选择一个强化，然后进入%s" % str(nxt.name)
-	body_label.add_theme_font_size_override("font_size", 17)
+	body_label.text = "选一张，或跳过。然后进入%s" % str(nxt.name)
+	body_label.add_theme_font_size_override("font_size", 16)
 	_clear_extra()
-	extra_box.visible = true
-	var block := VBoxContainer.new()
-	block.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	block.add_theme_constant_override("separation", 4)
-	var cap := _mk_label("已选强化", 15, Color(0.4, 0.35, 0.32))
-	cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	block.add_child(cap)
-	block.add_child(_upgrade_icons_row(picked_upgrades))
-	extra_box.add_child(block)
-	note_label.text = "点击选项卡，或按数字键 1 / 2 / 3。建议数值仍是暂定。\n移速低于 270 给完整 +15；达到或超过后，新拿到的只保留 30%。"
-	note_label.add_theme_font_size_override("font_size", 13)
+	extra_box.visible = false
+	note_label.text = "点卡牌选择。数字键 1 / 2 / 3。"
+	note_label.add_theme_color_override("font_color", Color(0.4, 0.35, 0.32))
+	note_label.add_theme_font_size_override("font_size", 14)
 	_set_buttons("")
 	choices_box.visible = true
 	choices_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for c in choices_box.get_children():
 		c.queue_free()
+	choice_buttons.clear()
+	var top := HBoxContainer.new()
+	top.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_theme_constant_override("separation", 12)
+	var core := _mk_label("逆转核心  %d" % int(player.get("cores", 0)), 18, Color(0.45, 0.28, 0.08))
+	core.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(core)
+	var skip := Button.new()
+	skip.text = "跳过"
+	skip.custom_minimum_size = Vector2(120, 40)
+	skip.focus_mode = Control.FOCUS_NONE
+	skip.add_theme_font_size_override("font_size", 18)
+	skip.add_theme_color_override("font_color", Color(0.16, 0.1, 0.06))
+	skip.add_theme_color_override("font_hover_color", Color(0.16, 0.1, 0.06))
+	skip.add_theme_color_override("font_pressed_color", Color(0.16, 0.1, 0.06))
+	skip.add_theme_stylebox_override("normal", _flat_choice_style(Color(0.98, 0.9, 0.72), Color(0.45, 0.32, 0.12)))
+	skip.add_theme_stylebox_override("hover", _flat_choice_style(Color(0.98, 0.94, 0.86), Color(0.45, 0.4, 0.34)))
+	skip.add_theme_stylebox_override("pressed", _flat_choice_style(Color(0.82, 0.78, 0.72), Color(0.45, 0.4, 0.34)))
+	skip.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	skip.pressed.connect(skip_upgrade)
+	top.add_child(skip)
+	choices_box.add_child(top)
+	var cards := HBoxContainer.new()
+	cards.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cards.add_theme_constant_override("separation", 8)
+	choices_box.add_child(cards)
 	for i in range(current_choices.size()):
-		var u: Dictionary = current_choices[i]
-		var btn := Button.new()
-		btn.custom_minimum_size = Vector2(0, 108)
-		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		btn.focus_mode = Control.FOCUS_NONE
-		btn.add_theme_stylebox_override("normal", _card_normal)
-		btn.add_theme_stylebox_override("hover", _card_hover)
-		btn.add_theme_stylebox_override("pressed", _card_pressed)
-		btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-		var idx := i
-		btn.pressed.connect(func(): choose_upgrade(idx))
-
-		var row := HBoxContainer.new()
-		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.set_anchors_preset(Control.PRESET_FULL_RECT)
-		row.offset_left = 22
-		row.offset_right = -22
-		row.offset_bottom = -8
-		row.add_theme_constant_override("separation", 16)
-		btn.add_child(row)
-
-		var key_panel := PanelContainer.new()
-		key_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		key_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		key_panel.custom_minimum_size = Vector2(40, 40)
-		var ksb := StyleBoxFlat.new()
-		ksb.bg_color = Color(0.25, 0.22, 0.28)
-		ksb.set_corner_radius_all(6)
-		key_panel.add_theme_stylebox_override("panel", ksb)
-		var key := _mk_label(str(i + 1), 24, Color.WHITE)
-		key.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		key_panel.add_child(key)
-		row.add_child(key_panel)
-
-		var icon := TextureRect.new()
-		if u.has("icon"):
-			icon.texture = _tex(str(u.icon))
-		icon.custom_minimum_size = Vector2(56, 56)
-		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.add_child(icon)
-
-		var texts := VBoxContainer.new()
-		texts.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		texts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		texts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		texts.add_theme_constant_override("separation", 2)
-		row.add_child(texts)
-		var name_row := HBoxContainer.new()
-		name_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		name_row.add_theme_constant_override("separation", 10)
-		texts.add_child(name_row)
-		var nm := _mk_label(str(u.name), 22, Color(0.15, 0.1, 0.08))
-		name_row.add_child(nm)
-		if u.has("category"):
-			var cat := PanelContainer.new()
-			cat.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			cat.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-			cat.add_theme_stylebox_override("panel", _chip_style(Color(0.3, 0.42, 0.6), Color(0.25, 0.35, 0.52)))
-			cat.add_child(_mk_label(str(u.category), 13, Color.WHITE))
-			name_row.add_child(cat)
-		if u.has("weight"):
-			name_row.add_child(_mk_label("权重 %d" % int(round(float(u.weight))), 13, Color(0.45, 0.38, 0.3)))
-		var owned := 0
-		for pu in picked_upgrades:
-			if str(pu.id) == str(u.id):
-				owned += 1
-		if owned > 0:
-			name_row.add_child(_mk_label("已选 ×%d" % owned, 14, Color(0.55, 0.4, 0.2)))
-		var desc_l := _mk_label(str(u.desc), 16, Color(0.3, 0.25, 0.21))
-		desc_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		desc_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		texts.add_child(desc_l)
-		var prev := _upgrade_preview(u)
-		if prev != "":
-			var pv := _mk_label(prev, 15, Color(0.12, 0.42, 0.2))
-			pv.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			pv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			texts.add_child(pv)
-
-		choices_box.add_child(btn)
+		cards.add_child(_offer_column(i))
+	var slot_cap := _mk_label("卡槽", 16, Color(0.25, 0.28, 0.4))
+	slot_cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	choices_box.add_child(slot_cap)
+	var grid := GridContainer.new()
+	grid.columns = 5
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 6)
+	var cap_n := int(ConfigDB.settings.get("slotCount", 10))
+	for i in cap_n:
+		grid.add_child(_slot_panel(i))
+	choices_box.add_child(grid)
 	_sync_panel_bg()
+
+func _offer_column(i: int) -> Control:
+	var u: Dictionary = current_choices[i]
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", 4)
+	var btn := Button.new()
+	btn.custom_minimum_size = Vector2(0, 104)
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.text = ""
+	btn.add_theme_stylebox_override("normal", _card_normal)
+	btn.add_theme_stylebox_override("hover", _card_hover)
+	btn.add_theme_stylebox_override("pressed", _card_pressed)
+	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.set_anchors_preset(Control.PRESET_FULL_RECT)
+	row.offset_left = 12
+	row.offset_top = 10
+	row.offset_right = -12
+	row.offset_bottom = -10
+	row.add_theme_constant_override("separation", 8)
+	btn.add_child(row)
+	var icon := TextureRect.new()
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon.custom_minimum_size = Vector2(36, 36)
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	if u.has("icon"):
+		icon.texture = _tex(str(u.icon))
+	row.add_child(icon)
+	var texts := VBoxContainer.new()
+	texts.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	texts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	texts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	texts.add_theme_constant_override("separation", 2)
+	row.add_child(texts)
+	var owned := ""
+	for s in player.get("slots", []):
+		if str(s.get("id", "")) == str(u.get("id", "")):
+			owned = "已有 " + UpgradeRulesLib.slot_label(s)
+			break
+	var title := "%d  %s" % [i + 1, owned if owned != "" else str(u.get("name", ""))]
+	var name_l := _mk_label(title, 16, Color(0.12, 0.08, 0.06))
+	name_l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	name_l.clip_text = true
+	texts.add_child(name_l)
+	var desc_l := _mk_label(str(u.get("desc", "")), 14, Color(0.32, 0.26, 0.2))
+	desc_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	texts.add_child(desc_l)
+	var idx := i
+	btn.pressed.connect(func(): choose_upgrade(idx))
+	choice_buttons.append(btn)
+	col.add_child(btn)
+	var reroll := Button.new()
+	reroll.text = "刷新"
+	reroll.custom_minimum_size = Vector2(0, 34)
+	reroll.focus_mode = Control.FOCUS_NONE
+	reroll.add_theme_font_size_override("font_size", 15)
+	reroll.add_theme_color_override("font_color", Color(0.12, 0.18, 0.32))
+	reroll.add_theme_color_override("font_hover_color", Color(0.12, 0.18, 0.32))
+	reroll.add_theme_color_override("font_pressed_color", Color(0.12, 0.18, 0.32))
+	reroll.add_theme_stylebox_override("normal", _flat_choice_style(Color(0.86, 0.9, 0.96), Color(0.35, 0.45, 0.62)))
+	reroll.add_theme_stylebox_override("hover", _flat_choice_style(Color(0.94, 0.96, 1.0), Color(0.35, 0.45, 0.62)))
+	reroll.add_theme_stylebox_override("pressed", _flat_choice_style(Color(0.75, 0.82, 0.9), Color(0.35, 0.45, 0.62)))
+	reroll.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	reroll.pressed.connect(func(): reroll_choice(idx))
+	col.add_child(reroll)
+	return col
+
+func _slot_panel(index: int) -> Control:
+	var panel_slot := PanelContainer.new()
+	panel_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel_slot.custom_minimum_size = Vector2(0, 62)
+	var filled: bool = index < player.slots.size()
+	panel_slot.add_theme_stylebox_override("panel", _chip_style(Color(0.95, 0.93, 0.88) if filled else Color(0.9, 0.9, 0.92), Color(0.55, 0.48, 0.36) if filled else Color(0.7, 0.7, 0.72)))
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 2)
+	panel_slot.add_child(box)
+	if not filled:
+		var empty := _mk_label("空", 15, Color(0.55, 0.52, 0.5))
+		empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(empty)
+		return panel_slot
+	var slot: Dictionary = player.slots[index]
+	var label := _mk_label(UpgradeRulesLib.slot_label(slot), 14, Color(0.15, 0.1, 0.08))
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	label.clip_text = true
+	box.add_child(label)
+	var drop := Button.new()
+	drop.text = "丢弃"
+	drop.custom_minimum_size = Vector2(0, 26)
+	drop.focus_mode = Control.FOCUS_NONE
+	drop.add_theme_font_size_override("font_size", 13)
+	drop.add_theme_color_override("font_color", Color(0.4, 0.12, 0.1))
+	drop.add_theme_color_override("font_hover_color", Color(0.4, 0.12, 0.1))
+	drop.add_theme_color_override("font_pressed_color", Color(0.4, 0.12, 0.1))
+	drop.add_theme_stylebox_override("normal", _flat_choice_style(Color(0.96, 0.86, 0.82), Color(0.62, 0.32, 0.28)))
+	drop.add_theme_stylebox_override("hover", _flat_choice_style(Color(1, 0.9, 0.86), Color(0.62, 0.32, 0.28)))
+	drop.add_theme_stylebox_override("pressed", _flat_choice_style(Color(0.9, 0.7, 0.66), Color(0.62, 0.32, 0.28)))
+	drop.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	var slot_i := index
+	drop.pressed.connect(func(): discard_slot_at(slot_i))
+	box.add_child(drop)
+	return panel_slot
 
 func _fmt_time(t: float) -> String:
 	var s := int(t)
@@ -2976,7 +3548,54 @@ func get_debug_state() -> Dictionary:
 		"maxHp": player.get("max_hp", null),
 		"optionalIds": saved_optional_ids.duplicate(),
 		"runDeck": deck_ids,
+		"arena": [arena_size.x, arena_size.y],
+		"camScale": _cam_scale,
+		"camPos": [_cam_pos.x, _cam_pos.y],
+		"view": [_view_size().x, _view_size().y],
+		"cores": 0 if player.is_empty() else int(player.get("cores", 0)),
+		"slots": _slot_labels(),
+		"joyOrigin": [joy_origin.x, joy_origin.y],
+		"joyRadius": JOY_RADIUS,
+		"inner": [_inner_rect().position.x, _inner_rect().position.y, _inner_rect().end.x, _inner_rect().end.y],
 	}
+
+func _slot_labels() -> Array:
+	var out: Array = []
+	if player.is_empty() or not (player.get("slots") is Array):
+		return out
+	for s in player.slots:
+		out.append(UpgradeRulesLib.slot_label(s))
+	return out
+
+func debug_pin_player_to_wall() -> void:
+	if player.is_empty():
+		return
+	var lim := _player_move_limits()
+	player.pos = Vector2(lim.end.x, lim.position.y + lim.size.y * 0.5)
+	player.facing = 0.0
+
+func debug_open_sample_upgrade() -> void:
+	if player.is_empty():
+		start_run()
+	for id in ["atk_boost", "atk_boost", "aspd_boost", "split", "bounce"]:
+		UpgradeRulesLib.apply(player, _upgrade_by_id(id))
+	UpgradeRulesLib.apply(player, _upgrade_by_id("atk_spec"))
+	player.cores = 2
+	floor_index = 0
+	state = State.UPGRADE
+	upgrade_boss_mul = 1.0
+	current_choices = [
+		_upgrade_by_id("hp_boost"),
+		_upgrade_by_id("multishot"),
+		_upgrade_by_id("pierce"),
+	]
+	_present_upgrade()
+
+func debug_begin_joystick(screen_pos: Vector2) -> void:
+	_touch_input_seen = true
+	state = State.PLAYING
+	_begin_float_joy(screen_pos, 1000)
+	_joy_set_from_pos(screen_pos + Vector2(70, -36))
 
 func _shot_floor_when_visible(n: int) -> void:
 	var waited := 0.0
@@ -3022,7 +3641,8 @@ func _autoplay_event_shots() -> void:
 func _update_autoplay(dt: float) -> void:
 	autoplay_timer += dt
 	if state == State.UPGRADE and autoplay_timer > 1.2:
-		choose_upgrade(0)
+		if not choose_upgrade(0):
+			skip_upgrade()
 		autoplay_timer = 0.0
 	elif state == State.HOME and autoplay_timer > 0.5:
 		start_run()
