@@ -53,7 +53,7 @@ static func weighted_sample(cards: Array, count: int, rolls: Array = []) -> Arra
 static func move_gain(current_speed: float, card: Dictionary) -> float:
 	var full := float(card.get("value", 0.0))
 	var cap := float(card.get("softCap", 270.0))
-	var keep := float(card.get("softCapKeep", 0.4))
+	var keep := float(card.get("softCapKeep", 0.3))
 	if current_speed >= cap:
 		return full * keep
 	return full

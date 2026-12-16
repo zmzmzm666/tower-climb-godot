@@ -20,12 +20,12 @@ func run(game) -> int:
 
 func _check_config() -> void:
 	var expected_floors: Array = [
-		{"grunt": 6, "runner": 0, "tank": 0, "boss": false, "spawn": 0.8, "hp": 1.0, "dmg": 1.1},
-		{"grunt": 6, "runner": 4, "tank": 0, "boss": false, "spawn": 0.7, "hp": 1.0, "dmg": 1.1},
-		{"grunt": 4, "runner": 0, "tank": 0, "boss": true, "spawn": 1.2, "hp": 1.0, "dmg": 1.0},
-		{"grunt": 7, "runner": 4, "tank": 2, "boss": false, "spawn": 0.65, "hp": 1.25, "dmg": 1.15},
-		{"grunt": 9, "runner": 5, "tank": 3, "boss": false, "spawn": 0.55, "hp": 1.5, "dmg": 1.3},
-		{"grunt": 10, "runner": 6, "tank": 3, "boss": false, "spawn": 0.5, "hp": 1.5, "dmg": 1.3},
+		{"grunt": 8, "runner": 0, "tank": 0, "boss": false, "spawn": 0.8, "hp": 1.0, "dmg": 1.1},
+		{"grunt": 8, "runner": 5, "tank": 0, "boss": false, "spawn": 0.7, "hp": 1.0, "dmg": 1.1},
+		{"grunt": 6, "runner": 0, "tank": 0, "boss": true, "spawn": 1.2, "hp": 1.0, "dmg": 1.0},
+		{"grunt": 9, "runner": 5, "tank": 3, "boss": false, "spawn": 0.65, "hp": 1.25, "dmg": 1.15},
+		{"grunt": 11, "runner": 6, "tank": 4, "boss": false, "spawn": 0.55, "hp": 1.5, "dmg": 1.3},
+		{"grunt": 12, "runner": 7, "tank": 4, "boss": false, "spawn": 0.5, "hp": 1.5, "dmg": 1.3},
 	]
 	_expect(ConfigDB.floors.size() == expected_floors.size(), "楼层数量应为 6")
 	for i in expected_floors.size():
@@ -47,12 +47,12 @@ func _check_config() -> void:
 	var grunt: Dictionary = ConfigDB.enemies.grunt
 	var runner: Dictionary = ConfigDB.enemies.runner
 	var tank: Dictionary = ConfigDB.enemies.tank
-	_expect(_near(float(grunt.hp), 30.0) and _near(float(grunt.moveSpeed), 85.0) and _near(float(grunt.contactDamage), 10.0) and _near(float(grunt.contactInterval), 0.8), "普通怪基础值")
-	_expect(_near(float(runner.hp), 18.0) and _near(float(runner.moveSpeed), 150.0) and _near(float(runner.contactDamage), 6.0) and _near(float(runner.contactInterval), 0.7), "快速怪基础值")
-	_expect(_near(float(tank.hp), 80.0) and _near(float(tank.moveSpeed), 55.0) and _near(float(tank.contactDamage), 16.0) and _near(float(tank.contactInterval), 1.0), "重甲怪基础值")
+	_expect(_near(float(grunt.hp), 40.0) and _near(float(grunt.moveSpeed), 85.0) and _near(float(grunt.contactDamage), 20.0) and _near(float(grunt.contactInterval), 0.8), "普通怪基础值")
+	_expect(_near(float(runner.hp), 28.0) and _near(float(runner.moveSpeed), 180.0) and _near(float(runner.contactDamage), 12.0) and _near(float(runner.contactInterval), 0.7), "快速怪基础值")
+	_expect(_near(float(tank.hp), 90.0) and _near(float(tank.moveSpeed), 55.0) and _near(float(tank.contactDamage), 32.0) and _near(float(tank.contactInterval), 1.0), "重甲怪基础值")
 	var boss: Dictionary = ConfigDB.boss
-	_expect(_near(float(boss.hp), 420.0) and _near(float(boss.moveSpeed), 60.0) and _near(float(boss.contactDamage), 18.0) and _near(float(boss.contactInterval), 1.0), "塔守卫基础值")
-	_expect(_near(float(boss.slam.damage), 25.0) and _near(float(boss.slam.cooldown), 3.5) and _near(float(boss.slam.telegraphTime), 1.0), "塔守卫震击")
+	_expect(_near(float(boss.hp), 420.0) and _near(float(boss.moveSpeed), 60.0) and _near(float(boss.contactDamage), 36.0) and _near(float(boss.contactInterval), 1.0), "塔守卫基础值")
+	_expect(_near(float(boss.slam.damage), 50.0) and _near(float(boss.slam.cooldown), 3.5) and _near(float(boss.slam.telegraphTime), 0.7), "塔守卫震击")
 
 	var want_ids: Array = ["atk_boost", "aspd_boost", "hp_boost", "move_boost", "atk_spec", "aspd_spec", "hp_spec"]
 	var got_ids: Array = []
@@ -72,10 +72,10 @@ func _check_config() -> void:
 	_expect(_near(float(by_id.aspd_boost.value), -0.12) and int(by_id.aspd_boost.weight) == 10, "攻速强化 -0.12 权重 10")
 	_expect(str(by_id.aspd_boost.desc) == "攻击间隔缩短 12%", "攻速卡面应写攻击间隔缩短 12%")
 	_expect(_near(float(by_id.hp_boost.value), 20.0) and int(by_id.hp_boost.weight) == 10, "血量强化 +20 权重 10")
-	_expect(_near(float(by_id.move_boost.value), 15.0) and int(by_id.move_boost.weight) == 8, "移速强化 +15 权重 8")
-	_expect(_near(float(by_id.move_boost.softCap), 270.0) and _near(float(by_id.move_boost.softCapKeep), 0.4), "移速软上限 270 / 0.4")
+	_expect(_near(float(by_id.move_boost.value), 15.0) and int(by_id.move_boost.weight) == 5, "移速强化 +15 权重 5")
+	_expect(_near(float(by_id.move_boost.softCap), 270.0) and _near(float(by_id.move_boost.softCapKeep), 0.3), "移速软上限 270 / 0.3")
 	for spec_id in ["atk_spec", "aspd_spec", "hp_spec"]:
-		_expect(_near(float(by_id[spec_id].value), 0.8) and int(by_id[spec_id].weight) == 5, "%s 增幅 80%% 权重 5" % spec_id)
+		_expect(_near(float(by_id[spec_id].value), 0.8) and int(by_id[spec_id].weight) == 3, "%s 增幅 80%% 权重 3" % spec_id)
 	_expect(ConfigDB.deck.baseUpgradeIds == want_ids, "本局固定牌应为这 7 张")
 	_expect(ConfigDB.deck.optionalPoolIds.is_empty() and int(ConfigDB.deck.optionalSlotCount) == 0, "可选池应为空，避免旧卡混入")
 	var font: Font = load("res://assets/fonts/NotoSansSC-Game.otf")
@@ -174,10 +174,10 @@ func _check_rules() -> void:
 	Rules.apply(mv, move)
 	_expect(_near(float(mv.move_speed), 275.0), "低于 270 的移速强化给完整 +15，260 时仍给满")
 	Rules.apply(mv, move)
-	_expect(_near(float(mv.move_speed), 281.0), "达到 270 后新拿到的移速强化只保留 40%")
+	_expect(_near(float(mv.move_speed), 279.5), "达到 270 后新拿到的移速强化只保留 30%")
 	mv.move_speed = 270.0
 	Rules.apply(mv, move)
-	_expect(_near(float(mv.move_speed), 276.0), "刚好 270 也只保留 40%")
+	_expect(_near(float(mv.move_speed), 274.5), "刚好 270 也只保留 30%")
 
 	var capped := _fresh()
 	for _i in 30:
@@ -191,7 +191,7 @@ func _check_rules() -> void:
 
 	var rolls_first: Array = Rules.weighted_sample(ConfigDB.upgrades, 1, [0.0])
 	_expect(str(rolls_first[0].id) == "atk_boost", "权重抽样 roll=0 应抽到第一张权重卡")
-	var rolls_second: Array = Rules.weighted_sample(ConfigDB.upgrades, 1, [10.0 / 53.0])
+	var rolls_second: Array = Rules.weighted_sample(ConfigDB.upgrades, 1, [10.0 / 44.0])
 	_expect(str(rolls_second[0].id) == "aspd_boost", "权重落在第二张的边界上应抽到攻速强化")
 	var three: Array = Rules.weighted_sample(ConfigDB.upgrades, 3, [0.0, 0.0, 0.0])
 	var three_ids: Array = []
@@ -212,15 +212,15 @@ func _check_game(game) -> void:
 	game._spawn_enemy("grunt", Vector2(80, 80))
 	var grunt: Dictionary = game.enemies[game.enemies.size() - 1]
 	_expect(game.enemies.size() == floor1_before + 1, "第 1 层能刷出普通怪")
-	_expect(_near(float(grunt.hp), 30.0) and _near(float(grunt.contact_damage), 11.0), "第 1 层生命倍率 1、伤害倍率 1.1 要进到怪物身上")
+	_expect(_near(float(grunt.hp), 40.0) and _near(float(grunt.contact_damage), 22.0), "第 1 层生命倍率 1、伤害倍率 1.1 要进到怪物身上")
 	game.floor_index = 3
 	game._spawn_enemy("tank", Vector2(90, 90))
 	var tank: Dictionary = game.enemies[game.enemies.size() - 1]
-	_expect(_near(float(tank.hp), 100.0) and _near(float(tank.contact_damage), 18.4), "第 4 层生命 1.25、伤害 1.15")
+	_expect(_near(float(tank.hp), 112.5) and _near(float(tank.contact_damage), 36.8), "第 4 层生命 1.25、伤害 1.15")
 	game.floor_index = 2
 	game._spawn_enemy("boss", Vector2(200, 200))
 	var boss: Dictionary = game.enemies[game.enemies.size() - 1]
-	_expect(_near(float(boss.hp), 420.0) and _near(float(boss.contact_damage), 18.0), "第 3 层 Boss 基础值不被这版倍率改掉")
+	_expect(_near(float(boss.hp), 420.0) and _near(float(boss.contact_damage), 36.0), "第 3 层 Boss 基础值不被这版倍率改掉")
 
 	game.start_run()
 	var deck_size: int = game.run_deck.size()
@@ -261,7 +261,7 @@ func _check_game(game) -> void:
 			first_counts[first_id] = int(first_counts[first_id]) + 1
 	print("CHECK weights first atk_boost=%d hp_spec=%d include atk_boost=%d hp_spec=%d" % [int(first_counts.atk_boost), int(first_counts.hp_spec), int(include_counts.atk_boost), int(include_counts.hp_spec)])
 	_expect(int(first_counts.atk_boost) > 620, "权重 10 的首抽次数应明显高于均分")
-	_expect(int(first_counts.hp_spec) < 480, "权重 5 的首抽次数应明显更低")
+	_expect(int(first_counts.hp_spec) < 480, "权重 3 的首抽次数应明显更低")
 	_expect(int(first_counts.atk_boost) > int(first_counts.hp_spec) * 1.5, "权重应拉开首抽概率")
 	_expect(int(include_counts.atk_boost) > int(include_counts.hp_spec), "权重应影响三张里的出现次数")
 

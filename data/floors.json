@@ -8,7 +8,7 @@
     "spawns": [
       {
         "type": "grunt",
-        "count": 6
+        "count": 8
       }
     ],
     "hint": "只有普通怪，先熟悉移动和自动攻击。",
@@ -25,11 +25,11 @@
     "spawns": [
       {
         "type": "grunt",
-        "count": 6
+        "count": 8
       },
       {
         "type": "runner",
-        "count": 4
+        "count": 5
       }
     ],
     "hint": "快速怪出现了：黄色标记，移动更快。",
@@ -46,7 +46,7 @@
     "spawns": [
       {
         "type": "grunt",
-        "count": 4
+        "count": 6
       }
     ],
     "hint": "Boss 层：塔守卫会出现，留意红色预警圈。",
@@ -63,15 +63,15 @@
     "spawns": [
       {
         "type": "grunt",
-        "count": 7
+        "count": 9
       },
       {
         "type": "runner",
-        "count": 4
+        "count": 5
       },
       {
         "type": "tank",
-        "count": 2
+        "count": 3
       }
     ],
     "hint": "重甲怪出现了：紫色标记，血量更高。",
@@ -88,15 +88,15 @@
     "spawns": [
       {
         "type": "grunt",
-        "count": 9
+        "count": 11
       },
       {
         "type": "runner",
-        "count": 5
+        "count": 6
       },
       {
         "type": "tank",
-        "count": 3
+        "count": 4
       }
     ],
     "hint": "敌人更多，怪物的生命和伤害也更高。",
@@ -113,15 +113,15 @@
     "spawns": [
       {
         "type": "grunt",
-        "count": 10
+        "count": 12
       },
       {
         "type": "runner",
-        "count": 6
+        "count": 7
       },
       {
         "type": "tank",
-        "count": 3
+        "count": 4
       }
     ],
     "hint": "最后一层：清完这里就通关。",
