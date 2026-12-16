@@ -1881,7 +1881,7 @@ func _rebuild_fixed_deck_view() -> void:
 			continue
 		flow.add_child(_fixed_deck_chip(u))
 	extra_box.add_child(flow)
-	var hint := _mk_label("移速软上限暂定：低于 270 给完整 +15；达到或超过 270 后，新拿到的只保留 40%。\n软上限还是硬上限，还没选定。\n同一张可以再次出现，这是沿用现在的做法，还没单独确认。\n再次出现时，暂定只提高仍是原幅度的基础卡。", 23 if portrait else 14, Color(0.4, 0.35, 0.32))
+	var hint := _mk_label("移速软上限暂定：低于 270 给完整 +15；达到或超过 270 后，新拿到的只保留 30%。\n软上限还是硬上限，还没选定。\n同一张可以再次出现，这是沿用现在的做法，还没单独确认。\n再次出现时，暂定只提高仍是原幅度的基础卡。", 23 if portrait else 14, Color(0.4, 0.35, 0.32))
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -2784,7 +2784,7 @@ func _show_upgrade() -> void:
 	block.add_child(cap)
 	block.add_child(_upgrade_icons_row(picked_upgrades))
 	extra_box.add_child(block)
-	note_label.text = "点击选项卡，或按数字键 1 / 2 / 3。建议数值仍是暂定。\n移速低于 270 给完整 +15；达到或超过后，新拿到的只保留 40%。"
+	note_label.text = "点击选项卡，或按数字键 1 / 2 / 3。建议数值仍是暂定。\n移速低于 270 给完整 +15；达到或超过后，新拿到的只保留 30%。"
 	note_label.add_theme_font_size_override("font_size", 13)
 	_set_buttons("")
 	choices_box.visible = true
