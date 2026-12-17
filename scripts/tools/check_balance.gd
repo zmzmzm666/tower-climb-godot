@@ -75,19 +75,19 @@ func _check_config() -> void:
 	_expect(_near(float(rb.slam.damage), 45.0) and _near(float(rb.slam.cooldown), 4.5) and _near(float(rb.slam.telegraphTime), 0.9) and _near(float(rb.slam.radius), 130.0), "魔眼震击")
 	_expect(str(rb.slam.aim) == "player", "远程震击落在玩家位置")
 
-	var want_ids: Array = ["atk_boost", "aspd_boost", "hp_boost", "move_boost", "atk_spec", "aspd_spec", "hp_spec", "split", "bounce", "multishot", "pierce", "charge"]
+	var want_ids: Array = ["atk_boost", "aspd_boost", "hp_boost", "move_boost", "atk_spec", "aspd_spec", "hp_spec", "split", "bounce", "multishot", "pierce", "charge", "blast", "cycle", "flow", "fate"]
 	var got_ids: Array = []
 	for u in ConfigDB.upgrades:
 		got_ids.append(str(u.id))
-	_expect(got_ids == want_ids, "卡表应为 12 张，实际 %s" % str(got_ids))
+	_expect(got_ids == want_ids, "卡表应为 16 张，实际 %s" % str(got_ids))
 	var by_id := {}
 	for u in ConfigDB.upgrades:
 		by_id[str(u.id)] = u
 	_expect(int(by_id.atk_boost.weight) == 20 and _near(float(by_id.atk_boost.value), 4.0), "输出强化权重 20")
 	_expect(int(by_id.aspd_boost.weight) == 20 and _near(float(by_id.aspd_boost.value), -0.12), "攻速强化权重 20")
 	_expect(int(by_id.hp_boost.weight) == 20 and _near(float(by_id.hp_boost.value), 20.0), "血量强化权重 20")
-	_expect(int(by_id.move_boost.weight) == 15 and _near(float(by_id.move_boost.value), 15.0), "移速强化权重 15")
-	_expect(_near(float(by_id.move_boost.softCap), 270.0) and _near(float(by_id.move_boost.softCapKeep), 0.3), "移速软上限")
+	_expect(int(by_id.move_boost.weight) == 15 and _near(float(by_id.move_boost.value), 15.0) and int(by_id.move_boost.maxStacks) == 4, "移速强化每张 +15，最多 4 张")
+	_expect(not by_id.move_boost.has("softCap"), "移速不再有软上限")
 	for spec_id in ["atk_spec", "aspd_spec", "hp_spec"]:
 		_expect(int(by_id[spec_id].weight) == 4 and _near(float(by_id[spec_id].value), 0.8), "%s 权重 4" % spec_id)
 	for effect_id in ["split", "bounce", "multishot", "pierce", "charge"]:
@@ -97,10 +97,16 @@ func _check_config() -> void:
 	_expect(_near(float(by_id.charge.cooldown[1]), 10.0) and _near(float(by_id.charge.cooldown[2]), 8.0), "冲撞后两级冷却")
 	_expect(_near(float(by_id.charge.endRadius[0]), 250.0) and _near(float(by_id.charge.endRadius[2]), 370.0), "冲撞弹开半径")
 	_expect(_near(float(by_id.charge.speedSub), 100.0) and _near(float(by_id.charge.minSpeed), 100.0) and _near(float(by_id.charge.hitDamageRatio), 0.6), "冲撞击杀失败时的伤害和初速度")
+	_expect(_near(float(by_id.charge.knockDistance), 150.0), "冲撞结束把敌人推开 150")
+	_expect(int(by_id.blast.weight) == 2 and int(by_id.blast.maxStacks) == 1 and _near(float(by_id.blast.radius), 40.0) and _near(float(by_id.blast.ratio), 0.35), "子弹爆破")
+	_expect(int(by_id.cycle.weight) == 2 and int(by_id.cycle.maxStacks) == 3 and _near(float(by_id.cycle.ratios[2]), 0.45), "循环三级缩短 45%")
+	_expect(int(by_id.flow.weight) == 2 and _near(float(by_id.flow.cooldown), 20.0) and _near(float(by_id.flow.slow), 0.2) and _near(float(by_id.flow.baseDuration), 1.5) and _near(float(by_id.flow.perMove), 0.5), "心流时刻")
+	_expect(int(by_id.fate.weight) == 2 and int(by_id.fate.coreNeed) == 10 and _near(float(by_id.fate.freeze), 3.0) and _near(float(by_id.fate.reviveHp), 10.0) and _near(float(by_id.fate.tempHp), 200.0), "逆转大局")
+	_expect(_near(float(by_id.fate.damageBonus), 0.3) and _near(float(by_id.fate.speedBonus), 0.25) and _near(float(by_id.fate.knockRadius), 350.0) and _near(float(by_id.fate.knockDistance), 150.0), "逆转大局的增益和击退")
 	_expect(bool(ConfigDB.deck.get("hideCustomDeck", false)), "局外自选卡隐藏")
-	_expect(ConfigDB.deck.baseUpgradeIds == want_ids, "牌池包含这 12 张")
+	_expect(ConfigDB.deck.baseUpgradeIds == want_ids, "牌池包含这 16 张")
 	var font: Font = load("res://assets/fonts/NotoSansSC-Game.otf")
-	for ch in ["裂", "弹", "绝", "穿", "冲", "逆", "刷", "弃", "槽", "远"]:
+	for ch in ["裂", "弹", "绝", "穿", "冲", "逆", "刷", "弃", "槽", "远", "活", "循", "爆", "破", "吧", "炸", "波", "慢", "濒", "耗"]:
 		_expect(font.has_char(ch.unicode_at(0)), "字体缺字 %s" % ch)
 
 func _check_rules() -> void:
@@ -161,9 +167,9 @@ func _check_rules() -> void:
 	Rules.apply(mv, move)
 	Rules.apply(mv, move)
 	Rules.apply(mv, move)
-	_expect(_near(float(mv.move_speed), 275.0), "低于 270 时移速强化给满")
 	Rules.apply(mv, move)
-	_expect(_near(float(mv.move_speed), 279.5), "达到 270 后只保留 30%")
+	_expect(_near(float(mv.move_speed), 290.0) and mv.slots.size() == 4, "四张移速强化各加 15，各占一槽")
+	_expect(Rules.at_hold_limit(mv, move) and Rules.can_take(mv, move, 10) == "capped", "第四张之后不再提供移速强化")
 
 	var full := _fresh()
 	for _i in 10:
@@ -181,8 +187,11 @@ func _check_rules() -> void:
 	var clash := _fresh()
 	Rules.apply(clash, bounce)
 	_expect(Rules.can_take(clash, pierce, 10) == "exclusive", "弹射和穿射互斥")
+	_expect(Rules.can_take(clash, _card("blast"), 10) == "exclusive", "弹射和爆破互斥")
 	Rules.discard_slot(clash, 0)
 	_expect(Rules.can_take(clash, pierce, 10) == "", "移除互斥卡后可以选另一张")
+	Rules.apply(clash, _card("pierce"))
+	_expect(Rules.can_take(clash, _card("blast"), 10) == "exclusive", "穿射和爆破互斥")
 
 	var weights := Rules.adjusted_cards(ConfigDB.upgrades, _fresh(), 1.0)
 	_expect(_near(float(weights[0].weight), 20.0), "普通关输出权重不变")
@@ -239,7 +248,12 @@ func _check_game(game) -> void:
 	var deck_ids: Array = []
 	for u in game.run_deck:
 		deck_ids.append(str(u.id))
-	_expect(deck_ids.has("split") and deck_ids.has("charge") and deck_ids.size() == 12, "本局牌池有新效果卡")
+	_expect(deck_ids.has("blast") and deck_ids.has("cycle") and deck_ids.has("flow") and deck_ids.has("fate") and deck_ids.size() == 16, "本局牌池有新效果卡")
+	game.apply_upgrade(game._upgrade_by_id("cycle"))
+	game.apply_upgrade(game._upgrade_by_id("cycle"))
+	game.apply_upgrade(game._upgrade_by_id("cycle"))
+	_expect(_near(game._scaled_cd(8.0), 4.4) and _near(game._scaled_cd(20.0), 11.0), "循环按各自冷却缩短，三级是 45%")
+	_expect(game._effect_stacks("cycle") == 3 and game.player.slots.size() == 1, "循环升级不额外占槽")
 	game.floor_index = 0
 	game.state = GameScript.State.PLAYING
 	game._on_floor_cleared()
@@ -256,6 +270,27 @@ func _check_game(game) -> void:
 	game.state = GameScript.State.PLAYING
 	game._on_floor_cleared()
 	_expect(game.state == GameScript.State.VICTORY, "第 15 层清完直接结算")
+
+	game.player.hp = 100.0
+	game.player.charge_t = 1.0
+	game.player.charge_dir = 0.0
+	game.player.charge_speed = 500.0
+	game.player.charge_accel = 0.0
+	game.player.pos = Vector2(game.arena_size.x - 48.0 - float(game.player.radius) - 2.0, game.arena_size.y * 0.5)
+	game._update_charge(0.05, Vector2.ZERO)
+	_expect(absf(wrapf(float(game.player.charge_dir), -PI, PI) - PI) < 0.2 or absf(float(game.player.charge_dir) - PI) < 0.2, "撞墙后冲撞按法线反弹")
+	_expect(_near(float(game.player.charge_speed), 500.0), "撞墙后冲撞速度不变")
+	game._hurt_player(40.0)
+	_expect(_near(float(game.player.hp), 100.0), "冲撞期间不受伤害")
+	game.player.charge_t = 0.0
+	game.apply_upgrade(game._upgrade_by_id("fate"))
+	game.player.cores = 10
+	game.player.hp = 0.0
+	game.state = GameScript.State.PLAYING
+	game._update_playing(0.05)
+	_expect(float(game.player.fate_freeze) > 2.0 and int(game.player.cores) == 0, "濒死且核心够时进入逆转并扣 10 核心")
+	game._update_playing(3.2)
+	_expect(_near(float(game.player.hp), 10.0) and _near(float(game.player.temp_hp), 200.0), "暂停结束后以 10 点生命和 200 临时生命复活")
 
 func _fresh() -> Dictionary:
 	return {

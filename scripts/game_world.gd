@@ -320,6 +320,8 @@ func _draw() -> void:
 	var ov := _col(f.get("overlayTint", "#000000"), Color.BLACK)
 	if ov.r + ov.g + ov.b > 0.01:
 		draw_rect(Rect2(Vector2.ZERO, arena_size), Color(ov, 0.16), true)
+	if not player.is_empty() and float(player.get("flow_t", 0.0)) > 0.0:
+		draw_rect(Rect2(Vector2.ZERO, arena_size), Color(0.2, 0.5, 1.0, 0.45), true)
 	# attack range
 	if state == State.PLAYING or state == State.UPGRADE:
 		draw_arc(player.pos, player.attack_range, 0, TAU, 64, Color(0.2, 0.35, 0.55, 0.22), 2.0)
@@ -339,8 +341,10 @@ func _draw() -> void:
 	for fx in effects:
 		if fx.type == "ring":
 			var a: float = 0.55 * fx.time / fx.max_time
-			draw_circle(fx.pos, fx.radius, Color(1, 0.45, 0.35, a))
-			draw_arc(fx.pos, fx.radius * (1.0 + 0.15 * (1.0 - fx.time / fx.max_time)), 0, TAU, 64, Color(1, 0.9, 0.7, a + 0.3), 5.0)
+			var tint: Color = fx.get("color", Color(1, 0.45, 0.35))
+			tint.a = a
+			draw_circle(fx.pos, fx.radius, tint)
+			draw_arc(fx.pos, fx.radius * (1.0 + 0.15 * (1.0 - fx.time / fx.max_time)), 0, TAU, 48, Color(1, 0.95, 0.75, a + 0.35), 4.0)
 	# ground markers under units (helps tell units apart at a glance)
 	for e in enemies:
 		_draw_marker(e.pos, e.radius, _enemy_color(e))
@@ -421,6 +425,11 @@ func _draw() -> void:
 			var cdir := Vector2.from_angle(float(player.charge_dir))
 			draw_line(player.pos, player.pos + cdir * 42.0, Color(1.0, 0.78, 0.25, 0.95), 5.0)
 			draw_arc(player.pos, float(player.radius) + 10.0, 0, TAU, 24, Color(1.0, 0.65, 0.15, 0.9), 3.0)
+		if float(player.get("fate_freeze", 0.0)) > 0.0:
+			var banner_text := "将大局逆转吧"
+			var banner_pos: Vector2 = player.pos + Vector2(-78, -float(player.radius) - 36)
+			draw_string_outline(_ui_font, banner_pos, banner_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, 6, Color(0.05, 0.04, 0.08, 0.9))
+			draw_string(_ui_font, banner_pos, banner_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, Color(1.0, 0.92, 0.45))
 		_draw_charge_bar()
 	# effects
 	for fx in effects:
@@ -681,6 +690,7 @@ func start_floor(idx: int) -> void:
 	var banner_title := "Boss" if bool(f.get("isBoss", false)) else ""
 	banner = {"text": banner_title, "hint": str(f.get("hint", "")), "comp": _floor_composition(f), "time": bt, "max_time": bt}
 	_arm_floor_charge()
+	_arm_floor_flow()
 	_hide_pick_screen()
 	_close_pause()
 	Sfx.play("floor_start")
@@ -720,12 +730,22 @@ func _new_player() -> Dictionary:
 		"charge_dir": 0.0,
 		"charge_speed": 0.0,
 		"charge_accel": 0.0,
+		"flow_t": 0.0,
+		"flow_cd": 0.0,
+		"fate_freeze": 0.0,
+		"fate_buff_t": 0.0,
+		"temp_hp": 0.0,
 	}
 
 func remaining_monsters() -> int:
 	return spawn_queue.size() + enemies.size()
 
 func _update_playing(dt: float) -> void:
+	if float(player.get("fate_freeze", 0.0)) > 0.0:
+		player.fate_freeze = float(player.fate_freeze) - dt
+		if float(player.fate_freeze) <= 0.0:
+			_revive_from_fate()
+		return
 	_update_player(dt)
 	_update_spawning(dt)
 	_update_enemies(dt)
@@ -735,6 +755,8 @@ func _update_playing(dt: float) -> void:
 		if banner.time <= 0.0:
 			banner = {}
 	if player.hp <= 0.0:
+		if _begin_fate():
+			return
 		_on_player_dead()
 		return
 	if spawn_queue.is_empty() and enemies.is_empty():
@@ -801,7 +823,7 @@ func _arm_floor_charge() -> void:
 	if player.is_empty() or _effect_stacks("charge") <= 0:
 		return
 	player.charge_t = 0.0
-	player.charge_cd = _charge_stat("cooldown", 12.0)
+	player.charge_cd = _scaled_cd(_charge_stat("cooldown", 12.0))
 	player.charge_accel = 0.0
 	_charge_overlaps.clear()
 
@@ -812,7 +834,7 @@ func _try_start_charge() -> void:
 		return
 	var card := _upgrade_by_id("charge")
 	player.charge_t = _charge_stat("duration", 3.0)
-	player.charge_cd = _charge_stat("cooldown", 12.0)
+	player.charge_cd = _scaled_cd(_charge_stat("cooldown", 12.0))
 	player.charge_speed = UpgradeRulesLib.charge_start_speed(float(player.move_speed), float(card.get("speedSub", 100.0)), float(card.get("minSpeed", 100.0)))
 	player.charge_dir = float(player.facing)
 	player.charge_accel = 0.0
@@ -833,8 +855,22 @@ func _update_charge(dt: float, wish: Vector2) -> void:
 	while float(player.charge_accel) >= step:
 		player.charge_accel = float(player.charge_accel) - step
 		player.charge_speed = float(player.charge_speed) * mul
-	player.pos += Vector2.from_angle(float(player.charge_dir)) * float(player.charge_speed) * dt
-	player.pos = _clamp_center(player.pos, float(player.radius))
+	var dir := Vector2.from_angle(float(player.charge_dir))
+	var rad := float(player.radius)
+	var area := _inner_rect()
+	var next: Vector2 = player.pos + dir * float(player.charge_speed) * dt
+	var hit_x := next.x < area.position.x + rad or next.x > area.end.x - rad
+	var hit_y := next.y < area.position.y + rad or next.y > area.end.y - rad
+	if hit_x:
+		dir.x = -dir.x
+	if hit_y:
+		dir.y = -dir.y
+	if hit_x or hit_y:
+		player.charge_dir = dir.angle()
+		player.facing = float(player.charge_dir)
+		player.face_left = cos(float(player.facing)) < -0.05
+		next = player.pos + dir * float(player.charge_speed) * dt
+	player.pos = _clamp_center(next, rad)
 	_resolve_charge_hits(card)
 	player.charge_t = float(player.charge_t) - dt
 	if float(player.charge_t) <= 0.0:
@@ -880,12 +916,76 @@ func _end_charge(card: Dictionary) -> void:
 			continue
 		if delta.length() < 1.0:
 			delta = Vector2.RIGHT
-		e.pos = _clamp_center(e.pos + delta.normalized() * 80.0, float(e.radius))
+		e.pos = _clamp_center(e.pos + delta.normalized() * _charge_stat("knockDistance", 150.0), float(e.radius))
 	effects.append({"type": "ring", "pos": player.pos, "radius": radius, "time": 0.28, "max_time": 0.28})
+
+func _cycle_ratio() -> float:
+	var stacks := _effect_stacks("cycle")
+	if stacks <= 0:
+		return 0.0
+	var card := _upgrade_by_id("cycle")
+	var ratios: Array = card.get("ratios", [0.15, 0.3, 0.45])
+	return float(ratios[clampi(stacks - 1, 0, ratios.size() - 1)])
+
+func _scaled_cd(base: float) -> float:
+	return base * (1.0 - _cycle_ratio())
+
+func _move_card_count() -> int:
+	var n := 0
+	if player.is_empty() or not (player.get("slots") is Array):
+		return 0
+	for s in player.slots:
+		if str(s.get("id", "")) == "move_boost":
+			n += 1
+	return n
+
+func _arm_floor_flow() -> void:
+	if player.is_empty() or _effect_stacks("flow") <= 0:
+		return
+	player.flow_t = 0.0
+	var card := _upgrade_by_id("flow")
+	player.flow_cd = _scaled_cd(float(card.get("cooldown", 20.0)))
+
+func _try_start_flow() -> void:
+	if state != State.PLAYING or _effect_stacks("flow") <= 0:
+		return
+	if float(player.get("flow_t", 0.0)) > 0.0 or float(player.get("flow_cd", 0.0)) > 0.0:
+		return
+	var card := _upgrade_by_id("flow")
+	var dur := float(card.get("baseDuration", 1.5)) + float(card.get("perMove", 0.5)) * float(_move_card_count())
+	player.flow_t = dur
+	player.flow_dur = dur
+	player.flow_cd = _scaled_cd(float(card.get("cooldown", 20.0)))
+	Sfx.play("floor_start")
+
+func _outgoing_attack() -> float:
+	var d := float(player.attack_damage)
+	if float(player.get("fate_buff_t", 0.0)) > 0.0:
+		d *= 1.0 + float(_upgrade_by_id("fate").get("damageBonus", 0.3))
+	return d
+
+func _attack_gap() -> float:
+	var gap := float(player.attack_interval)
+	if float(player.get("fate_buff_t", 0.0)) > 0.0:
+		gap /= 1.0 + float(_upgrade_by_id("fate").get("speedBonus", 0.25))
+	return gap
+
+func _enemy_time_scale() -> float:
+	if float(player.get("flow_t", 0.0)) > 0.0:
+		return float(_upgrade_by_id("flow").get("slow", 0.2))
+	return 1.0
 
 func _update_player(dt: float) -> void:
 	if float(player.get("charge_cd", 0.0)) > 0.0:
 		player.charge_cd = maxf(0.0, float(player.charge_cd) - dt)
+	if float(player.get("flow_cd", 0.0)) > 0.0:
+		player.flow_cd = maxf(0.0, float(player.flow_cd) - dt)
+	if float(player.get("flow_t", 0.0)) > 0.0:
+		player.flow_t = maxf(0.0, float(player.flow_t) - dt)
+	if float(player.get("fate_buff_t", 0.0)) > 0.0:
+		player.fate_buff_t = maxf(0.0, float(player.fate_buff_t) - dt)
+		if float(player.fate_buff_t) <= 0.0:
+			player.temp_hp = 0.0
 	var wish := _move_input()
 	if float(player.get("charge_t", 0.0)) > 0.0:
 		_update_charge(dt, wish)
@@ -904,6 +1004,8 @@ func _update_player(dt: float) -> void:
 		player.pos.y = clampf(player.pos.y, lim2.position.y, lim2.end.y)
 		if _effect_stacks("charge") > 0 and float(player.get("charge_cd", 0.0)) <= 0.0:
 			_try_start_charge()
+	if _effect_stacks("flow") > 0 and float(player.get("flow_cd", 0.0)) <= 0.0 and float(player.get("flow_t", 0.0)) <= 0.0:
+		_try_start_flow()
 	if player.hurt_flash > 0.0:
 		player.hurt_flash -= dt
 	if player.invincible > 0.0:
@@ -926,7 +1028,7 @@ func _try_player_attack() -> void:
 	targets.sort_custom(func(a, b): return player.pos.distance_squared_to(a.pos) < player.pos.distance_squared_to(b.pos))
 	var n := 1 + _effect_stacks("multishot")
 	var floor_ratio := float(ConfigDB.settings.get("bulletDamageFloor", 0.2))
-	var dmg := UpgradeRulesLib.shot_damage(float(player.attack_damage), n, floor_ratio)
+	var dmg := UpgradeRulesLib.shot_damage(_outgoing_attack(), n, floor_ratio)
 	var split_n := _effect_stacks("split")
 	var bounce_n := _effect_stacks("bounce")
 	var do_pierce := _effect_stacks("pierce") > 0
@@ -955,7 +1057,7 @@ func _try_player_attack() -> void:
 			side = 14.0 * step_n if used % 2 == 1 else -14.0 * step_n
 		var offset := Vector2.from_angle(aim + PI * 0.5) * side
 		_spawn_player_bullet(player.pos + offset, aim, speed, dmg, dmg, split_n, bounce_n, do_pierce, retain, falloff)
-	player.attack_timer = float(player.attack_interval)
+	player.attack_timer = _attack_gap()
 	var face: float = (targets[0].pos - player.pos).angle()
 	player.facing = face
 	if absf(cos(face)) > 0.05:
@@ -1082,6 +1184,17 @@ func _hurt_player(dmg: float) -> void:
 		return
 	if preview_god:
 		return
+	if float(player.get("charge_t", 0.0)) > 0.0 or float(player.get("fate_freeze", 0.0)) > 0.0:
+		return
+	if float(player.get("temp_hp", 0.0)) > 0.0:
+		var absorb: float = minf(dmg, float(player.temp_hp))
+		player.temp_hp = float(player.temp_hp) - absorb
+		dmg -= absorb
+		if dmg <= 0.0:
+			player.hurt_flash = 0.18
+			_hurt_flash_screen = 0.12
+			Sfx.play("player_hurt")
+			return
 	player.hp -= dmg
 	player.invincible = float(ConfigDB.player.invincibleTime)
 	player.hurt_flash = 0.18
@@ -1090,6 +1203,7 @@ func _hurt_player(dmg: float) -> void:
 	effects.append({"type": "text", "pos": player.pos + Vector2(-8, -player.radius - 22), "text": "-%d" % int(round(dmg)), "color": Color(1, 0.45, 0.4), "time": 0.8, "size": 20})
 
 func _update_enemies(dt: float) -> void:
+	dt *= _enemy_time_scale()
 	for e in enemies:
 		if e.hp <= 0.0:
 			continue
@@ -1220,7 +1334,7 @@ func _try_split(p: Dictionary, hit: Dictionary, spawned: Array) -> void:
 	else:
 		angles = [(others[0].pos - p.pos).angle(), (others[1].pos - p.pos).angle()]
 	var floor_ratio := float(ConfigDB.settings.get("bulletDamageFloor", 0.2))
-	var child_dmg := UpgradeRulesLib.split_child_damage(float(p.split_basis), float(player.attack_damage), floor_ratio)
+	var child_dmg := UpgradeRulesLib.split_child_damage(float(p.split_basis), _outgoing_attack(), floor_ratio)
 	var speed: float = p.vel.length()
 	var ignore := {int(hit.eid): true}
 	for ang in angles:
@@ -1244,23 +1358,74 @@ func _try_split(p: Dictionary, hit: Dictionary, spawned: Array) -> void:
 		})
 	p.has_split = true
 
+func _try_blast(p: Dictionary, hit: Dictionary, dealt: float) -> void:
+	if _effect_stacks("blast") <= 0 or bool(p.get("from_blast", false)):
+		return
+	var card := _upgrade_by_id("blast")
+	var radius := float(card.get("radius", 40.0))
+	var splash := UpgradeRulesLib.floor_damage(dealt * float(card.get("ratio", 0.35)), _outgoing_attack(), float(ConfigDB.settings.get("bulletDamageFloor", 0.2)))
+	var center: Vector2 = p.pos
+	effects.append({"type": "ring", "pos": center, "radius": radius, "time": 0.28, "max_time": 0.28, "color": Color(1.0, 0.55, 0.15, 0.9)})
+	for other in enemies:
+		if other == hit or float(other.hp) <= 0.0:
+			continue
+		if center.distance_to(other.pos) > radius + float(other.radius):
+			continue
+		other.hp -= splash
+		other.flash = float(ConfigDB.settings.get("hitFlashTime", 0.12))
+		effects.append({"type": "text", "pos": other.pos + Vector2(-6, -float(other.radius) - 8), "text": str(int(round(splash))), "color": Color(1, 0.62, 0.28), "time": 0.5, "size": 14})
+
+func _begin_fate() -> bool:
+	if _effect_stacks("fate") <= 0:
+		return false
+	var card := _upgrade_by_id("fate")
+	var need := int(card.get("coreNeed", 10))
+	if int(player.get("cores", 0)) < need:
+		return false
+	player.cores = int(player.cores) - int(card.get("coreCost", need))
+	player.fate_freeze = float(card.get("freeze", 3.0))
+	player.hp = maxf(0.1, float(player.hp))
+	Sfx.play("floor_clear")
+	return true
+
+func _revive_from_fate() -> void:
+	var card := _upgrade_by_id("fate")
+	player.fate_freeze = 0.0
+	player.hp = float(card.get("reviveHp", 10.0))
+	player.temp_hp = float(card.get("tempHp", 200.0))
+	player.fate_buff_t = float(card.get("buffTime", 3.0))
+	player.invincible = 0.0
+	var radius := float(card.get("knockRadius", 350.0))
+	var push := float(card.get("knockDistance", 150.0))
+	for e in enemies:
+		if float(e.hp) <= 0.0:
+			continue
+		var delta: Vector2 = e.pos - player.pos
+		if delta.length() > radius:
+			continue
+		if delta.length() < 1.0:
+			delta = Vector2.RIGHT
+		e.pos = _clamp_center(e.pos + delta.normalized() * push, float(e.radius))
+	Sfx.play("floor_start")
+
 func _hit_enemy_with_bullet(p: Dictionary, e: Dictionary, hit_flash: float, spawned: Array) -> void:
-	var dealt := UpgradeRulesLib.floor_damage(float(p.damage), float(player.attack_damage), float(ConfigDB.settings.get("bulletDamageFloor", 0.2)))
+	var dealt := UpgradeRulesLib.floor_damage(float(p.damage), _outgoing_attack(), float(ConfigDB.settings.get("bulletDamageFloor", 0.2)))
 	e.hp -= dealt
 	e.flash = hit_flash
 	effects.append({"type": "text", "pos": p.pos + Vector2(-6, -float(e.radius) - 10), "text": str(int(round(dealt))), "color": Color(1, 0.96, 0.62), "time": 0.6, "size": 16})
 	effects.append({"type": "spark", "pos": p.pos, "time": 0.22, "max_time": 0.22})
 	Sfx.play("hit")
+	_try_blast(p, e, dealt)
 	_try_split(p, e, spawned)
 	if bool(p.get("pierce", false)):
-		var nxt := UpgradeRulesLib.pierce_next(float(p.damage), float(p.falloff), float(player.attack_damage), float(ConfigDB.settings.get("bulletDamageFloor", 0.2)))
+		var nxt := UpgradeRulesLib.pierce_next(float(p.damage), float(p.falloff), _outgoing_attack(), float(ConfigDB.settings.get("bulletDamageFloor", 0.2)))
 		p.damage = nxt
 		p.split_basis = nxt
 		p.hit_ids[int(e.eid)] = true
 		return
 	if int(p.get("bounces_left", 0)) > 0:
 		_reflect_off_enemy(p, e)
-		p.damage = UpgradeRulesLib.bounce_damage(float(p.damage), float(p.retain), float(player.attack_damage), float(ConfigDB.settings.get("bulletDamageFloor", 0.2)))
+		p.damage = UpgradeRulesLib.bounce_damage(float(p.damage), float(p.retain), _outgoing_attack(), float(ConfigDB.settings.get("bulletDamageFloor", 0.2)))
 		p.bounces_left = int(p.bounces_left) - 1
 		p.hit_ids[int(e.eid)] = true
 		return
@@ -1270,9 +1435,13 @@ func _update_projectiles(dt: float) -> void:
 	var hit_flash := float(ConfigDB.settings.get("hitFlashTime", 0.12))
 	var area := _inner_rect()
 	var spawned: Array = []
+	var slow := _enemy_time_scale()
 	for p in projectiles:
-		p.pos += p.vel * dt
-		p.life -= dt
+		var step_dt := dt
+		if str(p.get("team", "player")) == "enemy":
+			step_dt = dt * slow
+		p.pos += p.vel * step_dt
+		p.life -= step_dt
 		if str(p.get("team", "player")) == "enemy":
 			if _outside_inner(p.pos, area):
 				p.life = 0.0
@@ -1662,6 +1831,7 @@ func _build_hud() -> void:
 	hud_nodes.hp_bar = hbar
 	hud_nodes.hp_fill_normal = _hp_fill(Color(0.86, 0.27, 0.27))
 	hud_nodes.hp_fill_low = _hp_fill(Color(1.0, 0.55, 0.15))
+	hud_nodes.hp_fill_temp = _hp_fill(Color(0.95, 0.82, 0.2))
 	hbar.add_theme_stylebox_override("fill", hud_nodes.hp_fill_normal)
 
 	row.add_child(VSeparator.new())
@@ -1773,12 +1943,20 @@ func _update_hud() -> void:
 	hud_nodes.remain.text = "剩余怪物：%d / %d" % [rem, total_this_floor]
 	hud_nodes.floor_bar.max_value = max(1, total_this_floor)
 	hud_nodes.floor_bar.value = max(0, total_this_floor - rem)
-	hud_nodes.hp.text = "生命：%d / %d" % [maxi(0, int(ceil(player.hp))), int(round(player.max_hp))]
-	hud_nodes.hp_bar.max_value = player.max_hp
-	hud_nodes.hp_bar.value = max(0.0, player.hp)
-	var low: bool = player.hp / player.max_hp <= float(ConfigDB.settings.get("lowHpRatio", 0.3))
-	hud_nodes.hp_bar.add_theme_stylebox_override("fill", hud_nodes.hp_fill_low if low else hud_nodes.hp_fill_normal)
-	hud_nodes.hp.add_theme_color_override("font_color", Color(1, 0.6, 0.35) if low else Color(0.95, 0.93, 0.9))
+	var temp_hp := float(player.get("temp_hp", 0.0))
+	if temp_hp > 0.0:
+		hud_nodes.hp.text = "生命：%d / %d  +%d" % [maxi(0, int(ceil(player.hp))), int(round(player.max_hp)), int(round(temp_hp))]
+		hud_nodes.hp_bar.max_value = maxf(1.0, float(player.max_hp) + temp_hp)
+		hud_nodes.hp_bar.value = maxf(0.0, float(player.hp) + temp_hp)
+		hud_nodes.hp_bar.add_theme_stylebox_override("fill", hud_nodes.hp_fill_temp)
+		hud_nodes.hp.add_theme_color_override("font_color", Color(0.98, 0.86, 0.28))
+	else:
+		hud_nodes.hp.text = "生命：%d / %d" % [maxi(0, int(ceil(player.hp))), int(round(player.max_hp))]
+		hud_nodes.hp_bar.max_value = player.max_hp
+		hud_nodes.hp_bar.value = max(0.0, player.hp)
+		var low: bool = player.hp / player.max_hp <= float(ConfigDB.settings.get("lowHpRatio", 0.3))
+		hud_nodes.hp_bar.add_theme_stylebox_override("fill", hud_nodes.hp_fill_low if low else hud_nodes.hp_fill_normal)
+		hud_nodes.hp.add_theme_color_override("font_color", Color(1, 0.6, 0.35) if low else Color(0.95, 0.93, 0.9))
 	_update_buff_chips()
 
 func _hud_card_list() -> Array:
@@ -2373,7 +2551,7 @@ func _rebuild_fixed_deck_view() -> void:
 			continue
 		flow.add_child(_fixed_deck_chip(u))
 	extra_box.add_child(flow)
-	var hint := _mk_label("移速软上限暂定：低于 270 给完整 +15；达到或超过 270 后，新拿到的只保留 30%。\n软上限还是硬上限，还没选定。\n同一张可以再次出现，这是沿用现在的做法，还没单独确认。\n再次出现时，暂定只提高仍是原幅度的基础卡。", 23 if portrait else 14, Color(0.4, 0.35, 0.32))
+	var hint := _mk_label("移速强化每张 +15，最多 4 张，每张占一个槽。拿满后不再出现。", 23 if portrait else 14, Color(0.4, 0.35, 0.32))
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -3280,23 +3458,43 @@ func _over_charge_button(pos: Vector2) -> bool:
 	return pause_btn.get_global_rect().grow(6.0).has_point(pos)
 
 func _draw_charge_bar() -> void:
-	if player.is_empty() or _effect_stacks("charge") <= 0:
+	if player.is_empty():
+		return
+	if state != State.PLAYING and state != State.PAUSED:
+		return
+	var bar_w := 52.0
+	var bar_h := 8.0
+	var origin: Vector2 = player.pos + Vector2(-bar_w * 0.5, float(player.radius) + 16.0)
+	if _effect_stacks("charge") > 0:
+		var ratio := 0.0
+		var fill := Color(0.95, 0.75, 0.25)
+		if float(player.get("charge_t", 0.0)) > 0.0:
+			var dur := maxf(0.01, _charge_stat("duration", 3.0))
+			ratio = clampf(float(player.charge_t) / dur, 0.0, 1.0)
+			fill = Color(1.0, 0.45, 0.15)
+		else:
+			var total := maxf(0.01, _scaled_cd(_charge_stat("cooldown", 12.0)))
+			ratio = clampf(1.0 - float(player.get("charge_cd", 0.0)) / total, 0.0, 1.0)
+		draw_rect(Rect2(origin - Vector2(1, 1), Vector2(bar_w + 2, bar_h + 2)), Color(0.08, 0.06, 0.05, 0.9), true)
+		draw_rect(Rect2(origin, Vector2(bar_w * ratio, bar_h)), fill, true)
+		origin.y += bar_h + 4.0
+	_draw_flow_bar(origin, bar_w, bar_h)
+
+func _draw_flow_bar(origin: Vector2, bar_w: float, bar_h: float) -> void:
+	if _effect_stacks("flow") <= 0:
 		return
 	if state != State.PLAYING and state != State.PAUSED:
 		return
 	var ratio := 0.0
-	var fill := Color(0.95, 0.75, 0.25)
-	if float(player.get("charge_t", 0.0)) > 0.0:
-		var dur := maxf(0.01, _charge_stat("duration", 3.0))
-		ratio = clampf(float(player.charge_t) / dur, 0.0, 1.0)
-		fill = Color(1.0, 0.45, 0.15)
+	var fill := Color(0.45, 0.78, 1.0)
+	if float(player.get("flow_t", 0.0)) > 0.0:
+		var dur := maxf(0.01, float(player.get("flow_dur", 1.5)))
+		ratio = clampf(float(player.flow_t) / dur, 0.0, 1.0)
+		fill = Color(0.25, 0.55, 1.0)
 	else:
-		var total := maxf(0.01, _charge_stat("cooldown", 12.0))
-		ratio = clampf(1.0 - float(player.get("charge_cd", 0.0)) / total, 0.0, 1.0)
-	var bar_w := 52.0
-	var bar_h := 8.0
-	var origin: Vector2 = player.pos + Vector2(-bar_w * 0.5, float(player.radius) + 16.0)
-	draw_rect(Rect2(origin - Vector2(1, 1), Vector2(bar_w + 2, bar_h + 2)), Color(0.08, 0.06, 0.05, 0.9), true)
+		var total := maxf(0.01, _scaled_cd(float(_upgrade_by_id("flow").get("cooldown", 20.0))))
+		ratio = clampf(1.0 - float(player.get("flow_cd", 0.0)) / total, 0.0, 1.0)
+	draw_rect(Rect2(origin - Vector2(1, 1), Vector2(bar_w + 2, bar_h + 2)), Color(0.05, 0.08, 0.12, 0.9), true)
 	draw_rect(Rect2(origin, Vector2(bar_w * ratio, bar_h)), fill, true)
 
 func _hide_pick_screen() -> void:
@@ -3478,9 +3676,9 @@ func _present_upgrade() -> void:
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 18 if portrait else 14)
 	scroll.add_child(body)
-	var cards: BoxContainer = VBoxContainer.new() if portrait else HBoxContainer.new()
+	var cards := HBoxContainer.new()
 	cards.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cards.add_theme_constant_override("separation", 14 if portrait else 12)
+	cards.add_theme_constant_override("separation", 10 if portrait else 12)
 	body.add_child(cards)
 	for i in range(current_choices.size()):
 		cards.add_child(_offer_column(i))
@@ -3490,7 +3688,7 @@ func _present_upgrade() -> void:
 	slot_cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	body.add_child(slot_cap)
 	var grid := GridContainer.new()
-	grid.columns = 2 if portrait else 5
+	grid.columns = 5
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_theme_constant_override("h_separation", 10)
 	grid.add_theme_constant_override("v_separation", 10)
@@ -3507,7 +3705,7 @@ func _offer_column(i: int) -> Control:
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.add_theme_constant_override("separation", 8)
 	var btn := Button.new()
-	var base_h := 156.0 if portrait else 150.0
+	var base_h := 132.0 if portrait else 156.0
 	btn.custom_minimum_size = Vector2(0, base_h)
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn.focus_mode = Control.FOCUS_NONE
@@ -3531,7 +3729,7 @@ func _offer_column(i: int) -> Control:
 	btn.add_child(row)
 	var icon := TextureRect.new()
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	icon.custom_minimum_size = Vector2(56, 56) if portrait else Vector2(48, 48)
+	icon.custom_minimum_size = Vector2(36, 36) if portrait else Vector2(44, 44)
 	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -3546,7 +3744,7 @@ func _offer_column(i: int) -> Control:
 	texts.add_theme_constant_override("separation", 6)
 	row.add_child(texts)
 	var face := _card_face(u, selected)
-	var name_l := _mk_label(str(face.title), 26 if portrait else 20, Color(0.12, 0.08, 0.06))
+	var name_l := _mk_label(str(face.title), 18 if portrait else 20, Color(0.12, 0.08, 0.06))
 	name_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	texts.add_child(name_l)
 	var desc_l := RichTextLabel.new()
@@ -3554,7 +3752,7 @@ func _offer_column(i: int) -> Control:
 	desc_l.fit_content = true
 	desc_l.scroll_active = false
 	desc_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	desc_l.add_theme_font_size_override("normal_font_size", 22 if portrait else 16)
+	desc_l.add_theme_font_size_override("normal_font_size", 14 if portrait else 15)
 	desc_l.add_theme_color_override("default_color", Color(0.28, 0.22, 0.16))
 	desc_l.text = str(face.body)
 	desc_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -3562,6 +3760,13 @@ func _offer_column(i: int) -> Control:
 	var idx := i
 	btn.pressed.connect(func(): choose_upgrade(idx))
 	choice_buttons.append(btn)
+	var warn := _mk_label("", 12, Color(0.55, 0.22, 0.14))
+	warn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	warn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	warn.custom_minimum_size = Vector2(0, 28)
+	if selected and _is_spec_card(u) and _spec_target_count(u) == 0:
+		warn.text = "无可强化的卡，此卡无任何效果"
+	col.add_child(warn)
 	col.add_child(btn)
 	var reroll := Button.new()
 	reroll.text = "刷新"
@@ -3596,8 +3801,9 @@ func _rest_card() -> Control:
 	var btn := Button.new()
 	btn.text = ""
 	btn.focus_mode = Control.FOCUS_NONE
-	btn.custom_minimum_size = Vector2(0, 120 if portrait else 96)
+	btn.custom_minimum_size = Vector2(0, 40)
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn.clip_contents = true
 	var can_buy: bool = (not rest_bought) and int(player.get("cores", 0)) >= 2
 	var bg := Color(0.9, 0.95, 0.88) if can_buy or rest_bought else Color(0.86, 0.86, 0.86)
 	btn.add_theme_stylebox_override("normal", _offer_style(bg, Color(0.3, 0.5, 0.32), 2))
@@ -3608,20 +3814,16 @@ func _rest_card() -> Control:
 	btn.disabled = not can_buy
 	if not can_buy and not rest_bought:
 		btn.modulate = Color(0.7, 0.7, 0.7)
-	var box := VBoxContainer.new()
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.set_anchors_preset(Control.PRESET_FULL_RECT)
-	box.offset_left = 18
-	box.offset_top = 12
-	box.offset_right = -18
-	box.offset_bottom = -12
-	btn.add_child(box)
 	var title := "休息" if not rest_bought else "已休息"
-	box.add_child(_mk_label(title, 26 if portrait else 20, Color(0.12, 0.2, 0.12)))
 	var detail := "回复 40% 生命，花费 2 个逆转核心" if not rest_bought else "这一次已经休息过了"
-	var detail_l := _mk_label(detail, 20 if portrait else 16, Color(0.25, 0.32, 0.24))
-	detail_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	box.add_child(detail_l)
+	var line := _mk_label("%s    %s" % [title, detail], 15 if portrait else 16, Color(0.12, 0.22, 0.14))
+	line.set_anchors_preset(Control.PRESET_FULL_RECT)
+	line.offset_left = 12
+	line.offset_right = -12
+	line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	line.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	line.clip_text = true
+	btn.add_child(line)
 	btn.pressed.connect(_buy_rest)
 	return btn
 
@@ -3683,13 +3885,53 @@ func _card_body(id: String, level: int, green: bool, fallback: String) -> String
 		var idx := clampi(level - 1, 0, 2)
 		var dur := _num_text(durs[idx])
 		return "冷却%s秒，冲撞%s秒，结束弹开%s" % [_gnum(str(cds[idx]), green), _gnum(dur, green), _gnum(str(rads[idx]), green)]
+	if id == "blast":
+		return "命中后爆炸，波及附近敌人"
+	if id == "cycle":
+		var pcts := [15, 30, 45]
+		var pct: int = pcts[clampi(level - 1, 0, 2)]
+		return "所有冷却缩短%s" % _gnum("%d%%" % pct, green)
+	if id == "flow":
+		return "敌人变慢，冷却20秒"
+	if id == "fate":
+		return "濒死消耗10核心，暂停后复活"
 	return fallback
+
+func _is_spec_card(card: Dictionary) -> bool:
+	return str(card.get("cardType", "")) == "spec" or str(card.get("effect", "")) == "specialize"
+
+func _selected_spec_card() -> Dictionary:
+	if pending_pick < 0 or pending_pick >= current_choices.size():
+		return {}
+	var card: Dictionary = current_choices[pending_pick]
+	if _is_spec_card(card):
+		return card
+	return {}
+
+func _spec_hits_slot(slot: Dictionary, card: Dictionary) -> bool:
+	if card.is_empty():
+		return false
+	if str(slot.get("card_type", "")) == "effect":
+		return false
+	if str(slot.get("stat", "")) != str(card.get("stat", "")):
+		return false
+	var cap := int(player.get("spec_max_times", 2))
+	return int(slot.get("spec_times", 0)) < cap
+
+func _spec_target_count(card: Dictionary) -> int:
+	var n := 0
+	if player.is_empty() or not (player.get("slots") is Array):
+		return 0
+	for slot in player.slots:
+		if _spec_hits_slot(slot, card):
+			n += 1
+	return n
 
 func _slot_panel(index: int) -> Control:
 	var portrait := _window_is_portrait()
 	var panel_slot := PanelContainer.new()
 	panel_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	panel_slot.custom_minimum_size = Vector2(0, 88 if portrait else 52)
+	panel_slot.custom_minimum_size = Vector2(0, 64 if portrait else 52)
 	var filled: bool = index < player.slots.size()
 	panel_slot.add_theme_stylebox_override("panel", _chip_style(Color(0.97, 0.95, 0.9) if filled else Color(0.9, 0.9, 0.92), Color(0.55, 0.48, 0.36) if filled else Color(0.7, 0.7, 0.72)))
 	var box: BoxContainer = VBoxContainer.new() if portrait else HBoxContainer.new()
@@ -3702,12 +3944,19 @@ func _slot_panel(index: int) -> Control:
 		box.add_child(empty)
 		return panel_slot
 	var slot: Dictionary = player.slots[index]
-	var label := _mk_label(UpgradeRulesLib.slot_label(slot), 20 if portrait else 15, Color(0.15, 0.1, 0.08))
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	label.autowrap_mode = TextServer.AUTOWRAP_OFF
-	label.clip_text = true
-	box.add_child(label)
+	var name_row := HBoxContainer.new()
+	name_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_row.add_theme_constant_override("separation", 0)
+	var name_l := _mk_label(UpgradeRulesLib.slot_label(slot), 13 if portrait else 14, Color(0.15, 0.1, 0.08))
+	name_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	name_l.clip_text = true
+	name_row.add_child(name_l)
+	if _spec_hits_slot(slot, _selected_spec_card()):
+		var plus := _mk_label("+", 16 if portrait else 16, Color(0.08, 0.55, 0.23))
+		plus.custom_minimum_size = Vector2(14, 0)
+		name_row.add_child(plus)
+	box.add_child(name_row)
 	var drop := Button.new()
 	drop.text = "丢弃"
 	drop.custom_minimum_size = Vector2(0, 36 if portrait else 28)

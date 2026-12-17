@@ -4,7 +4,7 @@
   "hideCustomDeck": true,
   "optionalSlotCount": 0,
   "allowDuplicateOptional": false,
-  "baseUpgradeIds": ["atk_boost", "aspd_boost", "hp_boost", "move_boost", "atk_spec", "aspd_spec", "hp_spec", "split", "bounce", "multishot", "pierce", "charge"],
+  "baseUpgradeIds": ["atk_boost", "aspd_boost", "hp_boost", "move_boost", "atk_spec", "aspd_spec", "hp_spec", "split", "bounce", "multishot", "pierce", "charge", "blast", "cycle", "flow", "fate"],
   "optionalPoolIds": [],
   "defaultOptionalIds": []
 }

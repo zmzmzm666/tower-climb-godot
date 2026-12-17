@@ -131,13 +131,8 @@ static func weighted_sample(cards: Array, count: int, rolls: Array = []) -> Arra
 		pool.remove_at(idx)
 	return out
 
-static func move_gain(current_speed: float, card: Dictionary) -> float:
-	var full := float(card.get("value", 0.0))
-	var cap := float(card.get("softCap", 270.0))
-	var keep := float(card.get("softCapKeep", 0.3))
-	if current_speed >= cap:
-		return full * keep
-	return full
+static func move_gain(_current_speed: float, card: Dictionary) -> float:
+	return float(card.get("value", 0.0))
 
 static func shot_damage(attack: float, bullet_count: int, floor_ratio: float) -> float:
 	var n := maxi(bullet_count, 1)
