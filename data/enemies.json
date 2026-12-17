@@ -45,7 +45,7 @@
     "moveSpeed": 100,
     "contactDamage": 10,
     "contactInterval": 1,
-    "aggroRange": 180,
+    "aggroRange": 310,
     "projectileDamage": 22,
     "projectileSpeed": 300,
     "projectileRadius": 5,

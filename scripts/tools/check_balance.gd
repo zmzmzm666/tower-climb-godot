@@ -25,7 +25,7 @@ func _check_config() -> void:
 		{"grunt": 6, "runner": 0, "tank": 0, "ranged": 0, "boss": 1, "boss_ranged": 0, "is_boss": true, "spawn": 1.2, "hp": 1.0, "dmg": 1.0},
 		{"grunt": 9, "runner": 5, "tank": 3, "ranged": 0, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.65, "hp": 1.25, "dmg": 1.15},
 		{"grunt": 11, "runner": 6, "tank": 4, "ranged": 0, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.55, "hp": 1.5, "dmg": 1.3},
-		{"grunt": 12, "runner": 7, "tank": 4, "ranged": 0, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.5, "hp": 1.5, "dmg": 1.3},
+		{"grunt": 8, "runner": 5, "tank": 3, "ranged": 0, "boss": 1, "boss_ranged": 0, "is_boss": true, "spawn": 1.0, "hp": 1.5, "dmg": 1.3},
 		{"grunt": 12, "runner": 7, "tank": 4, "ranged": 3, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.48, "hp": 1.6, "dmg": 1.35},
 		{"grunt": 13, "runner": 8, "tank": 4, "ranged": 4, "boss": 0, "boss_ranged": 0, "is_boss": false, "spawn": 0.46, "hp": 1.7, "dmg": 1.4},
 		{"grunt": 8, "runner": 4, "tank": 2, "ranged": 3, "boss": 0, "boss_ranged": 1, "is_boss": true, "spawn": 1.0, "hp": 1.7, "dmg": 1.4},
@@ -64,14 +64,15 @@ func _check_config() -> void:
 	_expect(_near(float(runner.hp), 28.0) and _near(float(runner.moveSpeed), 180.0) and _near(float(runner.contactDamage), 12.0), "快速怪")
 	_expect(_near(float(tank.hp), 90.0) and _near(float(tank.moveSpeed), 55.0) and _near(float(tank.contactDamage), 32.0), "重甲怪")
 	_expect(_near(float(ranged.hp), 25.0) and _near(float(ranged.moveSpeed), 100.0) and _near(float(ranged.contactDamage), 10.0), "远程怪生命和接触")
-	_expect(_near(float(ranged.aggroRange), 180.0) and _near(float(ranged.projectileDamage), 22.0) and _near(float(ranged.projectileSpeed), 300.0) and _near(float(ranged.attackInterval), 1.0), "远程怪射击")
+	_expect(_near(float(ranged.aggroRange), 310.0) and _near(float(ranged.projectileDamage), 22.0) and _near(float(ranged.projectileSpeed), 300.0) and _near(float(ranged.attackInterval), 1.0), "远程怪射击")
 	var boss: Dictionary = ConfigDB.boss
 	_expect(_near(float(boss.hp), 420.0) and _near(float(boss.moveSpeed), 60.0) and _near(float(boss.contactDamage), 36.0), "塔守卫")
 	_expect(_near(float(boss.slam.damage), 50.0) and _near(float(boss.slam.cooldown), 3.5) and _near(float(boss.slam.telegraphTime), 0.7) and _near(float(boss.slam.radius), 150.0), "塔守卫震击")
 	var rb: Dictionary = ConfigDB.boss_ranged
 	_expect(_near(float(rb.hp), 420.0) and _near(float(rb.moveSpeed), 70.0) and _near(float(rb.contactDamage), 20.0), "远程守卫基础")
 	_expect(_near(float(rb.aggroRange), 320.0) and _near(float(rb.projectileDamage), 28.0) and _near(float(rb.projectileSpeed), 320.0) and _near(float(rb.attackInterval), 1.4), "远程守卫射击")
-	_expect(_near(float(rb.slam.damage), 45.0) and _near(float(rb.slam.cooldown), 4.5) and _near(float(rb.slam.telegraphTime), 0.9) and _near(float(rb.slam.radius), 140.0), "远程守卫震击")
+	_expect(str(rb.name) == "魔眼", "远程首领改名为魔眼")
+	_expect(_near(float(rb.slam.damage), 45.0) and _near(float(rb.slam.cooldown), 4.5) and _near(float(rb.slam.telegraphTime), 0.9) and _near(float(rb.slam.radius), 130.0), "魔眼震击")
 	_expect(str(rb.slam.aim) == "player", "远程震击落在玩家位置")
 
 	var want_ids: Array = ["atk_boost", "aspd_boost", "hp_boost", "move_boost", "atk_spec", "aspd_spec", "hp_spec", "split", "bounce", "multishot", "pierce", "charge"]
@@ -91,8 +92,10 @@ func _check_config() -> void:
 		_expect(int(by_id[spec_id].weight) == 4 and _near(float(by_id[spec_id].value), 0.8), "%s 权重 4" % spec_id)
 	for effect_id in ["split", "bounce", "multishot", "pierce", "charge"]:
 		_expect(int(by_id[effect_id].weight) == 2 and str(by_id[effect_id].cardType) == "effect", "%s 是权重 2 的效果卡" % effect_id)
-	_expect(int(by_id.split.maxStacks) == 2 and int(by_id.bounce.maxStacks) == 2 and int(by_id.multishot.maxStacks) == 3 and int(by_id.pierce.maxStacks) == 1 and int(by_id.charge.maxStacks) == 1, "效果卡持有上限")
-	_expect(_near(float(by_id.charge.turnRate), 90.0) and _near(float(by_id.charge.duration), 3.0) and _near(float(by_id.charge.cooldown), 12.0), "冲撞转向、时间和冷却")
+	_expect(int(by_id.split.maxStacks) == 2 and int(by_id.bounce.maxStacks) == 2 and int(by_id.multishot.maxStacks) == 3 and int(by_id.pierce.maxStacks) == 1 and int(by_id.charge.maxStacks) == 3, "效果卡持有上限")
+	_expect(_near(float(by_id.charge.turnRate), 90.0) and _near(float(by_id.charge.duration[0]), 3.0) and _near(float(by_id.charge.cooldown[0]), 12.0), "冲撞第一级时间和冷却")
+	_expect(_near(float(by_id.charge.cooldown[1]), 10.0) and _near(float(by_id.charge.cooldown[2]), 8.0), "冲撞后两级冷却")
+	_expect(_near(float(by_id.charge.endRadius[0]), 250.0) and _near(float(by_id.charge.endRadius[2]), 370.0), "冲撞弹开半径")
 	_expect(_near(float(by_id.charge.speedSub), 100.0) and _near(float(by_id.charge.minSpeed), 100.0) and _near(float(by_id.charge.hitDamageRatio), 0.6), "冲撞击杀失败时的伤害和初速度")
 	_expect(bool(ConfigDB.deck.get("hideCustomDeck", false)), "局外自选卡隐藏")
 	_expect(ConfigDB.deck.baseUpgradeIds == want_ids, "牌池包含这 12 张")
