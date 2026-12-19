@@ -11,7 +11,7 @@
         "count": 8
       }
     ],
-    "hint": "只有普通怪，先熟悉走位和自动攻击。",
+    "hint": "先熟悉走位和自动攻击。",
     "floorTint": "#ffffff",
     "wallTint": "#ffffff",
     "overlayTint": "#000000"
@@ -190,7 +190,7 @@
         "count": 4
       }
     ],
-    "hint": "远程怪变多了。",
+    "hint": "远程怪会停下射击。",
     "floorTint": "#f3d5c4",
     "wallTint": "#f0c8b4",
     "overlayTint": "#1a0a04"
@@ -252,7 +252,7 @@
         "count": 4
       }
     ],
-    "hint": "四种小怪混在一起。",
+    "hint": "注意不同种类的小怪。",
     "floorTint": "#d9f2d0",
     "wallTint": "#ffffff",
     "overlayTint": "#000000"
