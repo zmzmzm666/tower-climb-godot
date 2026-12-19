@@ -4,6 +4,10 @@ extends Node2D
 const UpgradeRulesLib = preload("res://scripts/core/upgrade_rules.gd")
 const FloorRulesLib = preload("res://scripts/core/floor_rules.gd")
 const RewardRulesLib = preload("res://scripts/core/reward_rules.gd")
+const TowerUI = preload("res://scripts/ui/skin.gd")
+const CardFace = preload("res://scripts/ui/card_face.gd")
+const TowerView = preload("res://scripts/ui/tower_view.gd")
+var tower_view: Control
 
 enum State { HOME, DECK, COLLECTION, PLAYING, UPGRADE, GAMEOVER, VICTORY, PAUSED, CHALLENGE }
 
@@ -339,8 +343,7 @@ func _draw() -> void:
 	var ov := _col(f.get("overlayTint", "#000000"), Color.BLACK)
 	if ov.r + ov.g + ov.b > 0.01:
 		draw_rect(Rect2(Vector2.ZERO, arena_size), Color(ov, 0.16), true)
-	if not player.is_empty() and float(player.get("flow_t", 0.0)) > 0.0:
-		draw_rect(Rect2(Vector2.ZERO, arena_size), Color(0.2, 0.5, 1.0, 0.45), true)
+	_draw_card_auras()
 	# attack range
 	if state == State.PLAYING or state == State.UPGRADE:
 		draw_arc(player.pos, player.attack_range, 0, TAU, 64, Color(0.2, 0.35, 0.55, 0.22), 2.0)
@@ -363,7 +366,15 @@ func _draw() -> void:
 			var tint: Color = fx.get("color", Color(1, 0.45, 0.35))
 			tint.a = a
 			draw_circle(fx.pos, fx.radius, tint)
-			draw_arc(fx.pos, fx.radius * (1.0 + 0.15 * (1.0 - fx.time / fx.max_time)), 0, TAU, 48, Color(1, 0.95, 0.75, a + 0.35), 4.0)
+			var progress: float = 1.0 - fx.time / fx.max_time
+			draw_arc(fx.pos, fx.radius * (1.0 + 0.15 * progress), 0, TAU, 48, Color(1, 0.95, 0.75, a + 0.35), 4.0)
+			# 只有子弹爆破带有独立色，保留 Boss 震击的轮廓。
+			if fx.has("color"):
+				var front: float = fx.radius * sqrt(progress)
+				draw_arc(fx.pos, front, 0, TAU, 32, Color(TowerUI.GOLD, a), 6.0)
+				for i in 12:
+					var ray := Vector2.from_angle(i * TAU / 12.0 + 0.2)
+					draw_line(fx.pos + ray * front * 0.76, fx.pos + ray * (front + 5 + i % 3 * 4), Color(TowerUI.TEXT, a * 1.7), 2)
 	# ground markers under units (helps tell units apart at a glance)
 	for e in enemies:
 		_draw_marker(e.pos, e.radius, _enemy_color(e))
@@ -420,6 +431,17 @@ func _draw() -> void:
 		var tail_col := Color(0.35, 0.75, 1.0, 0.55) if enemy_shot else Color(1.0, 0.75, 0.2, 0.55)
 		var core_col := Color(0.75, 0.95, 1.0, 0.95) if enemy_shot else Color(1.0, 0.95, 0.55, 0.95)
 		var head_col := Color(0.85, 0.95, 1.0) if enemy_shot else Color(1.0, 0.98, 0.85)
+		if not enemy_shot:
+			if p.get("pierce", false):
+				tail -= dir * 16.0
+				tail_col = Color("#d875ffad")
+				core_col = Color("#ffe4fa")
+			elif int(p.get("max_bounces", 0)) > 0:
+				tail_col = Color("#ff8c44bc")
+				draw_arc(p.pos, 9.0, dir.angle() - 1.4, dir.angle() + 1.4, 12, TowerUI.GOLD, 2)
+			if int(p.get("splits_left", 0)) > 0:
+				for side in [-1, 1]:
+					draw_line(p.pos, tail + dir.orthogonal() * side * 8.0, Color(TowerUI.MINT, 0.7), 2)
 		draw_line(tail, p.pos, tail_col, 6.0)
 		draw_line(tail + dir * 6.0, p.pos, core_col, 4.0)
 		draw_circle(p.pos, 5.0, head_col)
@@ -442,7 +464,8 @@ func _draw() -> void:
 			_world_base_transform()
 		if float(player.get("charge_t", 0.0)) > 0.0:
 			var cdir := Vector2.from_angle(float(player.charge_dir))
-			draw_line(player.pos, player.pos + cdir * 42.0, Color(1.0, 0.78, 0.25, 0.95), 5.0)
+			draw_line(player.pos + cdir * 16.0, player.pos + cdir * 42.0, TowerUI.GOLD, 5.0)
+			draw_arc(player.pos, 33.0, cdir.angle() - 1.2, cdir.angle() + 1.2, 20, TowerUI.TEXT, 3.0)
 			draw_arc(player.pos, float(player.radius) + 10.0, 0, TAU, 24, Color(1.0, 0.65, 0.15, 0.9), 3.0)
 		if float(player.get("fate_freeze", 0.0)) > 0.0:
 			var banner_text := "将大局逆转吧"
@@ -510,12 +533,44 @@ func _draw() -> void:
 		_draw_banner()
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
+## 只读现有倒计时，暂停时光效也停下，不消耗战斗随机数。
+func _draw_card_auras() -> void:
+	var center: Vector2 = player.pos
+	var flow := float(player.get("flow_t", 0.0))
+	if flow > 0.0:
+		var fade := minf(1.0, flow * 4.0)
+		draw_rect(Rect2(Vector2.ZERO, arena_size), Color(0.18, 0.45, 1.0, 0.18 * fade))
+		draw_arc(center, 62, 0, TAU, 64, Color("#77d7ff", 0.46 * fade), 2)
+		for i in 12:
+			var ray := Vector2.from_angle(i * TAU / 12.0)
+			draw_line(center + ray * (50 if i % 3 == 0 else 56), center + ray * 61, Color("#9deaff", 0.85 * fade), 2)
+		draw_arc(center, 66, -flow * PI, -flow * PI + 1.2, 24, Color("#dcffff", fade), 3)
+	var charge := float(player.get("charge_t", 0.0))
+	if charge > 0.0:
+		var dir := Vector2.from_angle(float(player.charge_dir))
+		for i in range(-3, 4):
+			var origin := center + dir.orthogonal() * i * 7.0
+			var length := 78.0 - absf(i) * 11.0 + sin(charge * 28 + i * 7) * 9.0
+			draw_line(origin, origin - dir * length, Color("#ff761852"), 6)
+			draw_line(origin, origin - dir * length * 0.85, Color("#ffde83cf"), 2)
+	var freeze := float(player.get("fate_freeze", 0.0))
+	var fortune := freeze + float(player.get("fate_buff_t", 0.0))
+	if fortune > 0.0:
+		var radius := 42.0 + 3.0 * sin(fortune * 8)
+		draw_circle(center, radius, Color("#bd58ff42"))
+		for i in 6:
+			var angle := fortune * 1.8 + i * TAU / 6.0
+			draw_arc(center, radius, angle, angle + 0.78, 12, Color("#eaa1ff"), 3)
+			draw_circle(center + Vector2.from_angle(angle) * radius, 3, TowerUI.GOLD)
+		if freeze > 0.0:
+			draw_texture_rect(_tex("res://assets/cards/fate.svg"), Rect2(center - Vector2(32, 132), Vector2(64, 64)), false)
+
 func _draw_banner() -> void:
 	var mt: float = float(banner.get("max_time", 2.4))
 	var t: float = float(banner.time)
 	var a: float = min(1.0, t / 0.5) * min(1.0, (mt - t) / 0.25)
 	var cx: float = arena_size.x * 0.5
-	var bt := str(banner.text)
+	var bt := ("第 %d 层" % (floor_index + 1)) + ("  ·  " + str(banner.text) if str(banner.text) != "" else "")
 	var hint := str(banner.get("hint", ""))
 	var comp: Array = banner.get("comp", [])
 	var bw: float = _ui_font.get_string_size(bt, HORIZONTAL_ALIGNMENT_LEFT, -1, 38).x
@@ -525,10 +580,10 @@ func _draw_banner() -> void:
 		cw += 34.0 + _ui_font.get_string_size(str(c.text), HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x + 18.0
 	var box_w: float = maxf(maxf(bw, hw), cw) + 64.0
 	var box_h: float = 118.0 if hint != "" or not comp.is_empty() else 64.0
-	var top: float = 96.0
+	var top: float = 12.0 - (1.0 - a) * 8.0
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.06, 0.05, 0.08, 0.82 * a)
-	sb.border_color = Color(0.85, 0.72, 0.45, 0.9 * a)
+	sb.bg_color = Color(TowerUI.INK, 0.88 * a)
+	sb.border_color = Color(TowerUI.GOLD, 0.85 * a)
 	sb.set_border_width_all(2)
 	sb.set_corner_radius_all(8)
 	draw_style_box(sb, Rect2(cx - box_w * 0.5, top, box_w, box_h))
@@ -1703,7 +1758,7 @@ func choose_upgrade(i: int) -> bool:
 		pending_pick = i
 	upgrade_notice = ""
 	Sfx.play("ui_click")
-	_present_upgrade()
+	_present_upgrade(i)
 	return true
 
 func confirm_next_floor() -> void:
@@ -1797,7 +1852,7 @@ func reroll_choice(i: int) -> void:
 		pending_pick = -1
 	upgrade_notice = ""
 	Sfx.play("ui_click")
-	_present_upgrade()
+	_present_upgrade(i)
 
 func discard_slot_at(index: int) -> void:
 	if state != State.UPGRADE:
@@ -1843,9 +1898,9 @@ func _build_hud() -> void:
 	var hud_bar: PanelContainer = get_node("HUD/HudBar")
 	hud_bar.offset_bottom = hud_height
 	var hsb := StyleBoxFlat.new()
-	hsb.bg_color = Color(0.09, 0.08, 0.11, 0.98)
-	hsb.border_color = Color(0.72, 0.6, 0.38)
-	hsb.border_width_bottom = 3
+	hsb.bg_color = TowerUI.INK
+	hsb.border_color = TowerUI.EDGE
+	hsb.border_width_bottom = 2
 	hud_bar.add_theme_stylebox_override("panel", hsb)
 	var margin: MarginContainer = get_node("HUD/HudBar/Margin")
 	for c in margin.get_children():
@@ -1857,7 +1912,7 @@ func _build_hud() -> void:
 	margin.add_theme_constant_override("margin_bottom", 8)
 
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
+	row.add_theme_constant_override("separation", 8)
 	margin.add_child(row)
 
 	# 层数 + 楼层进度点
@@ -1865,11 +1920,11 @@ func _build_hud() -> void:
 	floor_box.add_theme_constant_override("separation", 2)
 	floor_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(floor_box)
-	var fl := _mk_label("第 1 / 6 层", 20, Color(1, 0.93, 0.78))
+	var fl := _mk_label("", 18, TowerUI.GOLD)
 	floor_box.add_child(fl)
 	hud_nodes.floor = fl
 	var dots := HBoxContainer.new()
-	dots.add_theme_constant_override("separation", 3)
+	dots.add_theme_constant_override("separation", 2)
 	floor_box.add_child(dots)
 	hud_nodes.dots = dots
 
@@ -1877,16 +1932,16 @@ func _build_hud() -> void:
 
 	# 剩余怪物 + 本层进度
 	var rem_box := VBoxContainer.new()
-	rem_box.add_theme_constant_override("separation", 3)
+	rem_box.add_theme_constant_override("separation", 1)
 	rem_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	# 第 6 轮：最小宽度从 150 收窄到 126（「剩余怪物：10 / 10」文字宽度），把空出来的宽度让给强化区
+	# 为双挑战倒计时保留空间。
 	rem_box.custom_minimum_size = Vector2(148, 0)
 	row.add_child(rem_box)
-	var rem := _mk_label("剩余怪物：0", 18)
+	var rem := _mk_label("剩余怪物：0", 16)
 	rem_box.add_child(rem)
 	hud_nodes.remain = rem
 	var fbar := ProgressBar.new()
-	fbar.custom_minimum_size = Vector2(148, 8)
+	fbar.custom_minimum_size = Vector2(148, 5)
 	fbar.show_percentage = false
 	fbar.max_value = 1
 	fbar.value = 0
@@ -1894,7 +1949,7 @@ func _build_hud() -> void:
 	fbg.bg_color = Color(0.2, 0.19, 0.22)
 	fbg.set_corner_radius_all(3)
 	var ffg := StyleBoxFlat.new()
-	ffg.bg_color = Color(0.55, 0.8, 0.45)
+	ffg.bg_color = Color("#58dcca")
 	ffg.set_corner_radius_all(3)
 	fbar.add_theme_stylebox_override("background", fbg)
 	fbar.add_theme_stylebox_override("fill", ffg)
@@ -1930,7 +1985,7 @@ func _build_hud() -> void:
 	hbar.add_theme_stylebox_override("background", hbg)
 	hp_box.add_child(hbar)
 	hud_nodes.hp_bar = hbar
-	hud_nodes.hp_fill_normal = _hp_fill(Color(0.86, 0.27, 0.27))
+	hud_nodes.hp_fill_normal = _hp_fill(Color("#ff5878"))
 	hud_nodes.hp_fill_low = _hp_fill(Color(1.0, 0.55, 0.15))
 	hud_nodes.hp_fill_temp = _hp_fill(Color(0.95, 0.82, 0.2))
 	hbar.add_theme_stylebox_override("fill", hud_nodes.hp_fill_normal)
@@ -1943,7 +1998,7 @@ func _build_hud() -> void:
 	buff_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	buff_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(buff_box)
-	var bl := _mk_label("已选强化：", 16, Color(0.8, 0.78, 0.74))
+	var bl := _mk_label("强化", 16, TowerUI.MUTED)
 	buff_box.add_child(bl)
 	var chips := HBoxContainer.new()
 	chips.add_theme_constant_override("separation", 5)
@@ -1959,19 +2014,7 @@ func _build_hud() -> void:
 	mute.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	mute.focus_mode = Control.FOCUS_NONE
 	mute.add_theme_font_size_override("font_size", 15)
-	var msb := StyleBoxFlat.new()
-	msb.bg_color = Color(0.2, 0.19, 0.24)
-	msb.border_color = Color(0.5, 0.46, 0.4)
-	msb.set_border_width_all(1)
-	msb.set_corner_radius_all(6)
-	var msb_h := msb.duplicate()
-	msb_h.bg_color = Color(0.3, 0.28, 0.34)
-	mute.add_theme_stylebox_override("normal", msb)
-	mute.add_theme_stylebox_override("hover", msb_h)
-	mute.add_theme_stylebox_override("pressed", msb_h)
-	mute.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	mute.add_theme_color_override("font_color", Color(0.92, 0.9, 0.86))
-	mute.add_theme_color_override("font_hover_color", Color.WHITE)
+	TowerUI.button(mute)
 	mute.pressed.connect(_toggle_mute)
 	row.add_child(mute)
 	hud_nodes.mute = mute
@@ -1980,7 +2023,7 @@ func _build_hud() -> void:
 	# 楼层进度点
 	for i in range(ConfigDB.floors.size()):
 		var d := Panel.new()
-		d.custom_minimum_size = Vector2(8, 6)
+		d.custom_minimum_size = Vector2(5, 7)
 		dots.add_child(d)
 	hud_floor = fl
 	hud_remain = rem
@@ -2026,10 +2069,6 @@ func _update_hud() -> void:
 			sb.border_color = Color(1, 0.35, 0.3)
 			sb.set_border_width_all(2)
 		d.add_theme_stylebox_override("panel", sb)
-	if hud_nodes.floor:
-		hud_nodes.floor.visible = false
-	if hud_nodes.dots:
-		hud_nodes.dots.visible = false
 	_layout_pause_button()
 	if player.is_empty() or state == State.HOME or state == State.DECK or state == State.UPGRADE or state == State.CHALLENGE:
 		hud_nodes.floor.text = ""
@@ -2041,7 +2080,7 @@ func _update_hud() -> void:
 			hud_nodes.challenge.visible = false
 		_update_buff_chips()
 		return
-	hud_nodes.floor.text = ""
+	hud_nodes.floor.text = "第 %d / %d 层" % [floor_index + 1, total]
 	var rem := remaining_monsters() + spawn_markers.size()
 	hud_nodes.remain.text = "剩余怪物：%d / %d" % [rem, total_this_floor]
 	hud_nodes.floor_bar.max_value = max(1, total_this_floor)
@@ -2105,7 +2144,7 @@ func _hud_card_list() -> Array:
 
 func _update_buff_chips() -> void:
 	var shown_cards := _hud_card_list()
-	var sig := ""
+	var sig := "%d:%s:" % [floor_index, float(player.get("temp_hp", 0.0)) > 0]
 	for u in shown_cards:
 		sig += str(u.name) + ","
 	if sig == _buff_signature and hud_nodes.has("chips_built"):
@@ -2266,9 +2305,7 @@ func _hide_more_popup() -> void:
 
 func _make_buff_chip(u: Dictionary, n: int) -> PanelContainer:
 	var chip := PanelContainer.new()
-	var csb := _chip_style(Color(0.2, 0.19, 0.25), Color(0.55, 0.5, 0.42))
-	csb.content_margin_left = 6
-	csb.content_margin_right = 6
+	var csb := TowerUI.box(TowerUI.PANEL, TowerUI.EDGE, 6, 1, 3)
 	chip.add_theme_stylebox_override("panel", csb)
 	chip.mouse_filter = Control.MOUSE_FILTER_STOP
 	chip.tooltip_text = "%s：%s" % [str(u.name), str(u.desc)]
@@ -2277,16 +2314,10 @@ func _make_buff_chip(u: Dictionary, n: int) -> PanelContainer:
 	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	chip.add_child(hb)
 	if u.has("icon"):
-		var ic := TextureRect.new()
-		ic.texture = _tex(str(u.icon))
-		ic.custom_minimum_size = Vector2(22, 22)
-		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		ic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		hb.add_child(ic)
-	var t := _mk_label(str(u.name) + (" ×%d" % n if n > 1 else ""), 14)
-	hb.add_child(t)
+		hb.add_child(TowerUI.icon(_tex(str(u.icon)), 30))
+	var marks := "+".repeat(str(u.name).count("+"))
+	if n > 1 or marks != "":
+		hb.add_child(_mk_label(marks + ("×%d" % n if n > 1 else ""), 14, TowerUI.GOLD))
 	return chip
 
 func _hud_bar_min_width() -> float:
@@ -2302,7 +2333,7 @@ func _fit_buff_chips(order: Array, counts: Dictionary) -> void:
 	if not is_instance_valid(chips):
 		return
 	var guard := 0
-	while _hud_bar_min_width() > canvas_size.x and guard < 10:
+	while _hud_bar_min_width() > canvas_size.x - 20 and guard < 10:
 		guard += 1
 		var chip_nodes: Array = []
 		for c in chips.get_children():
@@ -2366,10 +2397,10 @@ func _info_row(key: String, value: String) -> Control:
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 10 if _window_is_portrait() else 14)
 	hb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var k := _mk_label(key, 25 if _window_is_portrait() else 17, Color(0.2, 0.32, 0.5))
-	k.custom_minimum_size = Vector2(112 if _window_is_portrait() else 96, 0)
+	var k := _mk_label(key, 32 if _window_is_portrait() else 17, TowerUI.GOLD)
+	k.custom_minimum_size = Vector2(100 if _window_is_portrait() else 58, 0)
 	hb.add_child(k)
-	var v := _mk_label(value, 25 if _window_is_portrait() else 17, Color(0.2, 0.16, 0.14))
+	var v := _mk_label(value, 32 if _window_is_portrait() else 17, TowerUI.TEXT)
 	v.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hb.add_child(v)
@@ -2382,7 +2413,7 @@ func _upgrade_icons_row(list: Array) -> HFlowContainer:
 	hb.add_theme_constant_override("h_separation", 6)
 	hb.add_theme_constant_override("v_separation", 6)
 	if list.is_empty():
-		hb.add_child(_mk_label("无", 16, Color(0.4, 0.35, 0.32)))
+		hb.add_child(_mk_label("无", 16, TowerUI.MUTED))
 		return hb
 	var order: Array = []
 	var counts: Dictionary = {}
@@ -2394,21 +2425,15 @@ func _upgrade_icons_row(list: Array) -> HFlowContainer:
 		counts[id] = int(counts[id]) + 1
 	for u in order:
 		var chip := PanelContainer.new()
-		chip.add_theme_stylebox_override("panel", _chip_style(Color(0.86, 0.86, 0.9), Color(0.6, 0.58, 0.62)))
+		chip.add_theme_stylebox_override("panel", _chip_style(TowerUI.INK, TowerUI.EDGE))
 		chip.tooltip_text = "%s：%s" % [str(u.name), str(u.desc)]
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 4)
 		chip.add_child(row)
 		if u.has("icon"):
-			var ic := TextureRect.new()
-			ic.texture = _tex(str(u.icon))
-			ic.custom_minimum_size = Vector2(26, 26)
-			ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-			ic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-			row.add_child(ic)
+			row.add_child(TowerUI.icon(_tex(str(u.icon)), 26))
 		var n := int(counts[str(u.id)])
-		row.add_child(_mk_label(str(u.name) + (" ×%d" % n if n > 1 else ""), 15, Color(0.18, 0.14, 0.12)))
+		row.add_child(_mk_label(str(u.name) + (" ×%d" % n if n > 1 else ""), 15, TowerUI.TEXT))
 		hb.add_child(chip)
 	return hb
 
@@ -2505,6 +2530,12 @@ func _set_panel_compact(compact: bool) -> void:
 	panel_compact = compact
 
 func _set_menu_backdrop(menu: bool) -> void:
+	tower_view.visible = menu and state == State.HOME
+	var center: Control = overlay.get_node("Center")
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	title_label.remove_theme_constant_override("outline_size")
+	if menu and not tower_view.visible:
+		panel_bg.add_theme_stylebox_override("panel", _sb("res://assets/ui/panel_grey.png", 28.0, 30.0, Color(0.94, 0.94, 0.96)))
 	overlay.color = OVERLAY_MENU if menu else OVERLAY_COMBAT
 	var hud_bar := get_node_or_null("HUD/HudBar")
 	if hud_bar:
@@ -2519,22 +2550,30 @@ func _show_home() -> void:
 	_set_menu_backdrop(true)
 	_set_panel_compact(false)
 	overlay.visible = true
-	_panel_colors(Color(0.16, 0.12, 0.1))
+	_panel_colors(TowerUI.GOLD)
+	title_label.add_theme_constant_override("outline_size", 5)
+	title_label.add_theme_color_override("font_outline_color", TowerUI.INK)
+	body_label.add_theme_color_override("font_color", TowerUI.TEXT)
+	note_label.add_theme_color_override("font_color", TowerUI.MUTED)
 	var portrait := _window_is_portrait()
 	_menu_was_portrait = portrait
-	title_label.text = "俯视角爬塔原型"
-	title_label.add_theme_font_size_override("font_size", 56 if portrait else 38)
-	body_label.text = "一层一层往上打，清完怪物。清层后可以选一张卡。"
-	body_label.add_theme_font_size_override("font_size", 27 if portrait else 16)
+	title_label.text = "逆转之塔"
+	title_label.add_theme_font_size_override("font_size", 98 if portrait else 64)
+	body_label.text = "—  %d 层挑战   ·   %d 张强化卡  —" % [ConfigDB.floors.size(), ConfigDB.upgrades.size()]
+	body_label.add_theme_font_size_override("font_size", 35 if portrait else 20)
 	_clear_extra()
 	extra_box.visible = true
-	extra_box.add_child(HSeparator.new())
-	extra_box.add_child(_info_row("目标", "活下来，并清完怪物"))
-	extra_box.add_child(_info_row("操作", "键盘移动，或按住屏幕出现摇杆。靠近敌人会自动攻击。"))
-	extra_box.add_child(_info_row("声音", "点开始后出声 · 战斗中按 M 或右上角静音"))
-	extra_box.add_child(_info_row("选卡", "十个卡槽。选好后点下一层。"))
-	note_label.text = "玩法验证用原型"
-	note_label.add_theme_font_size_override("font_size", 21 if portrait else 13)
+	var icons := HBoxContainer.new()
+	icons.alignment = BoxContainer.ALIGNMENT_CENTER
+	icons.add_theme_constant_override("separation", 20)
+	for id in ["atk_boost", "flow", "hp_spec"]:
+		icons.add_child(TowerUI.icon(_tex(str(_upgrade_by_id(id).icon)), 88 if portrait else 50))
+	extra_box.add_child(icons)
+	extra_box.add_child(_info_row("移动", "按住屏幕使用摇杆" if portrait else "WASD / 方向键，或按住屏幕移动"))
+	extra_box.add_child(_info_row("攻击", "靠近敌人后自动攻击"))
+	extra_box.add_child(_info_row("选卡", "清层后选一张卡，也可以跳过"))
+	note_label.text = "战斗中可在右上角静音" if portrait else "Enter 开始   ·   P 暂停   ·   M 静音"
+	note_label.add_theme_font_size_override("font_size", 28 if portrait else 15)
 	choices_box.visible = false
 	_apply_menu_chrome_for_window()
 	_set_buttons("开始爬塔")
@@ -2989,24 +3028,9 @@ func _sb(path: String, margin: float, content: float, tint: Color = Color.WHITE)
 	sb.modulate_color = tint
 	return sb
 
-var _card_normal: StyleBoxTexture
-var _card_hover: StyleBoxTexture
-var _card_pressed: StyleBoxTexture
-
 func _build_ui_styles() -> void:
-	# 强化选项卡：Kenney UI Pack 的按钮做九宫格拉伸
-	_card_normal = _sb("res://assets/ui/btn_grey_depth.png", 28.0, 22.0)
-	_card_hover = _sb("res://assets/ui/btn_yellow.png", 28.0, 22.0)
-	_card_pressed = _sb("res://assets/ui/btn_yellow.png", 28.0, 22.0, Color(0.9, 0.9, 0.9))
-	# 主按钮
-	primary_btn.add_theme_stylebox_override("normal", _sb("res://assets/ui/btn_blue.png", 28.0, 28.0))
-	primary_btn.add_theme_stylebox_override("hover", _sb("res://assets/ui/btn_blue_hover.png", 28.0, 28.0))
-	primary_btn.add_theme_stylebox_override("pressed", _sb("res://assets/ui/btn_blue.png", 28.0, 28.0, Color(0.85, 0.85, 0.85)))
-	primary_btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	primary_btn.add_theme_color_override("font_color", Color.WHITE)
-	primary_btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	TowerUI.button(primary_btn, true)
 	primary_btn.add_theme_font_size_override("font_size", 22)
-	primary_btn.add_theme_color_override("font_pressed_color", Color.WHITE)
 	primary_btn.icon = null
 	primary_btn.focus_mode = Control.FOCUS_NONE
 	primary_btn.custom_minimum_size = Vector2(200, 56)
@@ -3021,13 +3045,16 @@ func _build_ui_styles() -> void:
 		panel_parent.add_child(bg)
 		panel_parent.move_child(bg, 0)
 		panel_bg = bg
+	tower_view = TowerView.new()
+	overlay.add_child(tower_view)
+	overlay.move_child(tower_view, 0)
 	overlay.color = Color(0.04, 0.04, 0.06, 0.66)
 
 var panel_bg: PanelContainer
 
 ## 竖屏 / 窄屏时放大局外页面（主页、局外配卡、局外收藏）：
 ## 窗口比 960x600 更「高」时，局外页面改用 expand 拉伸，让画面占满窗口高度方向多出来的空间，
-## 再把面板连同底图按可用空间等比放大；战斗、强化三选一、结算仍用原来的 keep 拉伸，布局不变。
+## 再把面板连同底图按可用空间等比放大；竖屏结算也按可用宽度缩放。
 ## 窗口宽高比不小于 1.45 时（常见横屏窗口）完全不改。
 const MENU_ZOOM_MAX := 2.0
 ## 只在窗口宽高比小于 1.45 时启用（例如 4:3、竖屏）。常见的横屏窗口如 1000x660、1280x800 比例约 1.5～1.6，保持原样。
@@ -3404,12 +3431,15 @@ func _apply_menu_zoom() -> void:
 	# 拉伸方式改变后画面大小要等之后的画面更新才变，等两次画面更新再算放大倍数
 	await get_tree().process_frame
 	await get_tree().process_frame
-	if panel_bg == null or not overlay.visible or not _is_menu_state():
+	if panel_bg == null or not overlay.visible:
 		_reset_menu_zoom()
 		return
 	_reset_menu_zoom()
+	var tall_result := _window_is_portrait() and state in [State.GAMEOVER, State.VICTORY]
+	if not _is_menu_state() and not tall_result:
+		return
 	# 第 9 轮：竖屏已单独排版并拉高面板，不再做横屏那套等比 scale，避免左右裁切
-	if _window_is_portrait():
+	if _window_is_portrait() and not tall_result:
 		return
 	if not _window_is_taller_than_base():
 		return
@@ -3436,9 +3466,32 @@ func _on_viewport_size_changed() -> void:
 		_sync_panel_bg()
 	else:
 		_apply_stretch_for_state()
+		if state == State.UPGRADE and pick_root and pick_root.visible:
+			_present_upgrade()
+		elif state == State.CHALLENGE and challenge_root and challenge_root.visible:
+			_present_challenge()
+		elif state == State.PAUSED:
+			_show_pause_panel()
 
 func _sync_panel_bg() -> void:
 	if panel_bg == null:
+		return
+	if state == State.HOME:
+		panel_bg.visible = false
+		_reset_menu_zoom()
+		_apply_stretch_for_state()
+		await get_tree().process_frame
+		if state != State.HOME or _maybe_rebuild_menu_for_orientation():
+			return
+		var tall := _window_is_portrait()
+		var host: Control = overlay.get_node("Center")
+		host.anchor_right = 1.0 if tall else 0.53
+		host.anchor_top = minf(0.39, maxf(0.0, 1.0 - 760.0 / _view_size().y)) if tall else 0.0
+		panel.custom_minimum_size = Vector2(740 if tall else 384, 0)
+		primary_btn.custom_minimum_size = Vector2(540, 104) if tall else Vector2(268, 58)
+		primary_btn.add_theme_font_size_override("font_size", 40 if tall else 23)
+		panel.add_theme_constant_override("separation", 26 if tall else 14)
+		extra_box.add_theme_constant_override("separation", 13 if tall else 9)
 		return
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -3564,20 +3617,9 @@ func _build_pause_button() -> void:
 	pause_btn.name = "PauseButton"
 	pause_btn.text = "暂停"
 	pause_btn.focus_mode = Control.FOCUS_NONE
-	pause_btn.custom_minimum_size = Vector2(92, 36)
+	pause_btn.custom_minimum_size = Vector2(72, 36)
 	pause_btn.add_theme_font_size_override("font_size", 18)
-	pause_btn.add_theme_color_override("font_color", Color(0.16, 0.1, 0.06))
-	pause_btn.add_theme_color_override("font_hover_color", Color(0.16, 0.1, 0.06))
-	pause_btn.add_theme_color_override("font_pressed_color", Color(0.16, 0.1, 0.06))
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0.98, 0.9, 0.72)
-	normal.border_color = Color(0.45, 0.32, 0.12)
-	normal.set_border_width_all(2)
-	normal.set_corner_radius_all(8)
-	pause_btn.add_theme_stylebox_override("normal", normal)
-	pause_btn.add_theme_stylebox_override("hover", normal)
-	pause_btn.add_theme_stylebox_override("pressed", normal)
-	pause_btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	TowerUI.button(pause_btn, true)
 	pause_btn.pressed.connect(_open_pause)
 	var mute: Button = hud_nodes.mute
 	mute.get_parent().add_child(pause_btn)
@@ -3695,24 +3737,33 @@ func _present_challenge() -> void:
 	challenge_root.visible = true
 	var portrait := _window_is_portrait()
 	var bg := ColorRect.new()
-	bg.color = Color(0.94, 0.91, 0.86)
+	bg.color = TowerUI.INK
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	challenge_root.add_child(bg)
+	challenge_root.add_child(TowerView.new())
+	var shade := ColorRect.new()
+	shade.color = Color(TowerUI.INK, 0.38)
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	challenge_root.add_child(shade)
 	var host := CenterContainer.new()
 	host.set_anchors_preset(Control.PRESET_FULL_RECT)
 	challenge_root.add_child(host)
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(minf(560.0, _view_size().x - 32.0), 0)
-	card.add_theme_stylebox_override("panel", _flat_choice_style(Color(0.98, 0.96, 0.92), Color(0.55, 0.4, 0.18)))
+	card.custom_minimum_size = Vector2(760 if portrait else 520, 0)
+	card.add_theme_stylebox_override("panel", TowerUI.box(TowerUI.PANEL, TowerUI.GOLD, 15, 2, 26))
 	host.add_child(card)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 16 if portrait else 12)
 	card.add_child(box)
-	var title := _mk_label("奖励关", 40 if portrait else 32, Color(0.45, 0.28, 0.08))
+	var gem := TowerUI.icon(TowerUI.CORE, 128 if portrait else 72)
+	gem.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	box.add_child(gem)
+	var title := _mk_label("第 %d 层  ·  奖励关" % (floor_index + 1), 46 if portrait else 32, TowerUI.GOLD)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
-	var hint := _mk_label("可以选择挑战，也可以直接开始。", 22 if portrait else 16, Color(0.35, 0.28, 0.22))
+	var hint := _mk_label("可以选择挑战，也可以直接开始。", 30 if portrait else 17, TowerUI.MUTED)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(hint)
@@ -3720,16 +3771,10 @@ func _present_challenge() -> void:
 	box.add_child(_challenge_toggle("无伤通关", challenge_nodamage, false))
 	var start := Button.new()
 	start.text = "开始"
-	start.custom_minimum_size = Vector2(0, 72 if portrait else 56)
+	start.custom_minimum_size = Vector2(0, 96 if portrait else 56)
 	start.focus_mode = Control.FOCUS_NONE
-	start.add_theme_font_size_override("font_size", 28 if portrait else 22)
-	start.add_theme_color_override("font_color", Color(0.16, 0.1, 0.06))
-	start.add_theme_color_override("font_hover_color", Color(0.16, 0.1, 0.06))
-	start.add_theme_color_override("font_pressed_color", Color(0.16, 0.1, 0.06))
-	start.add_theme_stylebox_override("normal", _flat_choice_style(Color(0.98, 0.84, 0.38), Color(0.55, 0.36, 0.08)))
-	start.add_theme_stylebox_override("hover", _flat_choice_style(Color(1, 0.9, 0.5), Color(0.55, 0.36, 0.08)))
-	start.add_theme_stylebox_override("pressed", _flat_choice_style(Color(0.9, 0.7, 0.25), Color(0.55, 0.36, 0.08)))
-	start.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	start.add_theme_font_size_override("font_size", 36 if portrait else 22)
+	TowerUI.button(start, true)
 	start.pressed.connect(confirm_challenge)
 	box.add_child(start)
 	_apply_stretch_for_state()
@@ -3737,19 +3782,17 @@ func _present_challenge() -> void:
 func _challenge_toggle(text: String, on: bool, is_time: bool) -> Button:
 	var portrait := _window_is_portrait()
 	var btn := Button.new()
-	btn.text = ("已选  " if on else "未选  ") + text
-	btn.custom_minimum_size = Vector2(0, 64 if portrait else 52)
+	btn.text = ("✓ 已选    " if on else "未选    ") + text
+	btn.icon = _tex(str(_upgrade_by_id("flow" if is_time else "hp_boost").icon))
+	btn.expand_icon = true
+	btn.add_theme_constant_override("icon_max_width", 72 if portrait else 44)
+	btn.custom_minimum_size = Vector2(0, 96 if portrait else 58)
 	btn.focus_mode = Control.FOCUS_NONE
-	btn.add_theme_font_size_override("font_size", 26 if portrait else 20)
-	var bg := Color(0.86, 0.94, 0.78) if on else Color(0.96, 0.94, 0.9)
-	var border := Color(0.28, 0.5, 0.22) if on else Color(0.55, 0.48, 0.4)
-	btn.add_theme_color_override("font_color", Color(0.16, 0.1, 0.06))
-	btn.add_theme_color_override("font_hover_color", Color(0.16, 0.1, 0.06))
-	btn.add_theme_color_override("font_pressed_color", Color(0.16, 0.1, 0.06))
-	btn.add_theme_stylebox_override("normal", _flat_choice_style(bg, border))
-	btn.add_theme_stylebox_override("hover", _flat_choice_style(bg.lightened(0.04), border))
-	btn.add_theme_stylebox_override("pressed", _flat_choice_style(bg.darkened(0.04), border))
-	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	btn.add_theme_font_size_override("font_size", 32 if portrait else 20)
+	TowerUI.button(btn)
+	if on:
+		for key in ["normal", "hover", "pressed"]:
+			btn.add_theme_stylebox_override(key, TowerUI.box(Color("#204952") if key == "hover" else Color("#16383f"), TowerUI.MINT, 7, 2, 3))
 	btn.pressed.connect(func(): _toggle_challenge(is_time))
 	return btn
 
@@ -3800,7 +3843,7 @@ func _show_pause_panel() -> void:
 		c.queue_free()
 	pause_root.visible = true
 	var dim := ColorRect.new()
-	dim.color = Color(0.08, 0.07, 0.06, 0.72)
+	dim.color = Color(TowerUI.INK, 0.76)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	pause_root.add_child(dim)
@@ -3809,13 +3852,13 @@ func _show_pause_panel() -> void:
 	host.set_anchors_preset(Control.PRESET_FULL_RECT)
 	pause_root.add_child(host)
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(minf(640.0, _view_size().x - 28.0), 0)
-	card.add_theme_stylebox_override("panel", _flat_choice_style(Color(0.96, 0.94, 0.9), Color(0.45, 0.36, 0.22)))
+	card.custom_minimum_size = Vector2(868 if portrait else 782, 0)
+	card.add_theme_stylebox_override("panel", TowerUI.box(TowerUI.PANEL, TowerUI.GOLD, 14, 2, 22))
 	host.add_child(card)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 14 if portrait else 10)
 	card.add_child(box)
-	var title := _mk_label("暂停", 36 if portrait else 28, Color(0.16, 0.1, 0.06))
+	var title := _mk_label("暂停   ·   第 %d 层" % (floor_index + 1), 44 if portrait else 29, TowerUI.GOLD)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var stats := [
@@ -3824,10 +3867,18 @@ func _show_pause_panel() -> void:
 		"攻击间隔  %s 秒" % _num_text(float(player.attack_interval)),
 		"移速  %s" % _num_text(float(player.move_speed)),
 	]
-	for line in stats:
-		var lab := _mk_label(str(line), 24 if portrait else 18, Color(0.2, 0.16, 0.12))
-		box.add_child(lab)
-	var cap := _mk_label("卡槽", 22 if portrait else 16, Color(0.25, 0.28, 0.4))
+	var stat_grid := GridContainer.new()
+	stat_grid.columns = 2
+	box.add_child(stat_grid)
+	var ids := ["hp_boost", "atk_boost", "aspd_boost", "move_boost"]
+	for i in stats.size():
+		var line := HBoxContainer.new()
+		line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		line.add_theme_constant_override("separation", 10)
+		line.add_child(TowerUI.icon(_tex(str(_upgrade_by_id(ids[i]).icon)), 50 if portrait else 32))
+		line.add_child(_mk_label(str(stats[i]), 30 if portrait else 18, TowerUI.TEXT))
+		stat_grid.add_child(line)
+	var cap := _mk_label("卡槽", 30 if portrait else 17, TowerUI.MUTED)
 	cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(cap)
 	var grid := GridContainer.new()
@@ -3836,35 +3887,32 @@ func _show_pause_panel() -> void:
 	grid.add_theme_constant_override("v_separation", 8)
 	var slot_n := int(ConfigDB.settings.get("slotCount", 10))
 	for i in slot_n:
-		grid.add_child(_readonly_slot(i, 22 if portrait else 16))
+		grid.add_child(_readonly_slot(i, 29 if portrait else 16))
 	box.add_child(grid)
 	var back := Button.new()
 	back.text = "继续"
 	back.custom_minimum_size = Vector2(0, 72 if portrait else 52)
 	back.focus_mode = Control.FOCUS_NONE
 	back.add_theme_font_size_override("font_size", 26 if portrait else 20)
-	back.add_theme_color_override("font_color", Color(0.16, 0.1, 0.06))
-	back.add_theme_stylebox_override("normal", _flat_choice_style(Color(0.98, 0.86, 0.45), Color(0.45, 0.32, 0.1)))
-	back.add_theme_stylebox_override("hover", _flat_choice_style(Color(1, 0.92, 0.6), Color(0.45, 0.32, 0.1)))
-	back.add_theme_stylebox_override("pressed", _flat_choice_style(Color(0.9, 0.72, 0.3), Color(0.45, 0.32, 0.1)))
-	back.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	TowerUI.button(back, true)
 	back.pressed.connect(_close_pause)
 	box.add_child(back)
 
 func _readonly_slot(index: int, font_size: int) -> Control:
 	var chip := PanelContainer.new()
 	chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	chip.custom_minimum_size = Vector2(0, 48)
+	chip.custom_minimum_size = Vector2(0, 84 if _window_is_portrait() else 54)
 	var filled: bool = index < player.slots.size()
-	chip.add_theme_stylebox_override("panel", _chip_style(Color(0.95, 0.93, 0.88) if filled else Color(0.9, 0.9, 0.92), Color(0.55, 0.48, 0.36) if filled else Color(0.7, 0.7, 0.72)))
-	var text := "空"
-	var col := Color(0.55, 0.52, 0.5)
+	chip.add_theme_stylebox_override("panel", TowerUI.box(TowerUI.INK, TowerUI.EDGE, 7, 1, 5))
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	chip.add_child(row)
+	var text := "—  %02d  —" % (index + 1)
 	if filled:
 		text = UpgradeRulesLib.slot_label(player.slots[index])
-		col = Color(0.15, 0.1, 0.08)
-	var lab := _mk_label(text, font_size, col)
-	lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	chip.add_child(lab)
+		var u := _upgrade_by_id(str(player.slots[index].id))
+		row.add_child(TowerUI.icon(_tex(str(u.icon)), 55 if _window_is_portrait() else 32))
+	row.add_child(_mk_label(text, font_size, TowerUI.TEXT if filled else TowerUI.MUTED))
 	return chip
 
 func _num_text(x: float) -> String:
@@ -3878,7 +3926,7 @@ func _show_upgrade() -> void:
 	rest_bought = false
 	_present_upgrade()
 
-func _present_upgrade() -> void:
+func _present_upgrade(changed: int = -1) -> void:
 	_reset_joystick()
 	_hide_overlay()
 	var hud_bar := get_node_or_null("HUD/HudBar")
@@ -3892,6 +3940,9 @@ func _present_upgrade() -> void:
 		pick_root.mouse_filter = Control.MOUSE_FILTER_STOP
 		pick_root.z_index = 45
 		hud.add_child(pick_root)
+	var dealing := not pick_root.visible or pick_root.get_child_count() == 0
+	var old_scroll := pick_root.find_child("Offers", true, false) as ScrollContainer
+	var scroll_y := old_scroll.scroll_vertical if old_scroll and not dealing else 0
 	for c in pick_root.get_children():
 		pick_root.remove_child(c)
 		c.queue_free()
@@ -3899,13 +3950,13 @@ func _present_upgrade() -> void:
 	choice_buttons.clear()
 	var portrait := _window_is_portrait()
 	var bg := ColorRect.new()
-	bg.color = Color(0.94, 0.91, 0.86)
+	bg.color = TowerUI.INK
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pick_root.add_child(bg)
 	var margin := MarginContainer.new()
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
-	var pad := 18
+	var pad := 24 if portrait else 16
 	margin.add_theme_constant_override("margin_left", pad)
 	margin.add_theme_constant_override("margin_right", pad)
 	margin.add_theme_constant_override("margin_top", pad)
@@ -3914,79 +3965,84 @@ func _present_upgrade() -> void:
 	var outer := VBoxContainer.new()
 	outer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	outer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	outer.add_theme_constant_override("separation", 16 if portrait else 12)
+	outer.add_theme_constant_override("separation", 20 if portrait else 8)
 	margin.add_child(outer)
 	var top := HBoxContainer.new()
 	top.add_theme_constant_override("separation", 16)
 	outer.add_child(top)
-	var core := _mk_label("逆转核心  %d" % int(player.get("cores", 0)), 28 if portrait else 22, Color(0.45, 0.28, 0.08))
-	core.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var heading := _mk_label("第 %d 层  ·  选择强化" % (floor_index + 1), 35 if portrait else 25, TowerUI.GOLD)
+	heading.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(heading)
+	top.add_child(TowerUI.icon(TowerUI.CORE, 48 if portrait else 32))
+	var core := _mk_label("逆转核心  %d" % int(player.get("cores", 0)), 30 if portrait else 18, TowerUI.TEXT)
 	top.add_child(core)
 	var next_btn := Button.new()
-	next_btn.text = "继续" if reward_picks_left > 1 else "下一层"
-	next_btn.custom_minimum_size = Vector2(220 if not portrait else 280, 76 if portrait else 58)
+	next_btn.text = "继续  →" if reward_picks_left > 1 else "下一层  →"
+	next_btn.custom_minimum_size = Vector2(250 if portrait else 168, 90 if portrait else 48)
 	next_btn.focus_mode = Control.FOCUS_NONE
-	next_btn.add_theme_font_size_override("font_size", 30 if portrait else 22)
-	next_btn.add_theme_color_override("font_color", Color(0.16, 0.1, 0.06))
-	next_btn.add_theme_color_override("font_hover_color", Color(0.16, 0.1, 0.06))
-	next_btn.add_theme_color_override("font_pressed_color", Color(0.16, 0.1, 0.06))
-	next_btn.add_theme_stylebox_override("normal", _flat_choice_style(Color(0.98, 0.84, 0.38), Color(0.55, 0.36, 0.08)))
-	next_btn.add_theme_stylebox_override("hover", _flat_choice_style(Color(1, 0.9, 0.5), Color(0.55, 0.36, 0.08)))
-	next_btn.add_theme_stylebox_override("pressed", _flat_choice_style(Color(0.9, 0.7, 0.25), Color(0.55, 0.36, 0.08)))
-	next_btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	next_btn.add_theme_font_size_override("font_size", 36 if portrait else 21)
+	TowerUI.button(next_btn, true)
 	next_btn.pressed.connect(confirm_next_floor)
 	top.add_child(next_btn)
-	var default_hint := "点一张卡，再点下一层。不选也可以进入下一层。"
+	var hint_text := "点一张卡，再点下一层。不选也可以进入下一层。"
 	if reward_pick_total > 0:
-		default_hint = "挑战奖励 %d / %d。点一张卡，再点继续。" % [reward_pick_index, reward_pick_total]
-		if reward_picks_left <= 1:
-			default_hint = "挑战奖励 %d / %d。点一张卡，再点下一层。" % [reward_pick_index, reward_pick_total]
-	var hint_text := upgrade_notice if upgrade_notice != "" else default_hint
-	var notice := _mk_label(hint_text, 22 if portrait else 16, Color(0.62, 0.16, 0.12) if upgrade_notice != "" else Color(0.35, 0.28, 0.22))
+		heading.text = "挑战奖励  %d / %d" % [reward_pick_index, reward_pick_total]
+		hint_text = "点一张卡，再点继续。" if reward_picks_left > 1 else "点一张卡，再点下一层。"
+	var hint_color := TowerUI.MUTED
+	if pending_pick >= 0 and pending_pick < current_choices.size():
+		var picked: Dictionary = current_choices[pending_pick]
+		hint_text = "已选  %s  ·  再点一次取消" % str(picked.name)
+		hint_color = TowerUI.MINT
+		if _is_spec_card(picked) and _spec_target_count(picked) == 0:
+			hint_text = "无可强化的卡，此卡无任何效果"
+			hint_color = TowerUI.RED
+	if upgrade_notice != "":
+		hint_text = upgrade_notice
+		hint_color = TowerUI.RED
+	var notice := _mk_label(hint_text, 29 if portrait else 16, hint_color)
 	notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	outer.add_child(notice)
 	var scroll := ScrollContainer.new()
+	scroll.name = "Offers"
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	outer.add_child(scroll)
 	var body := VBoxContainer.new()
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 18 if portrait else 14)
+	body.add_theme_constant_override("separation", 24 if portrait else 9)
 	scroll.add_child(body)
 	var many := current_choices.size() >= 5
-	if many and portrait:
-		var grid_cards := GridContainer.new()
-		grid_cards.columns = 2
-		grid_cards.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		grid_cards.add_theme_constant_override("h_separation", 10)
-		grid_cards.add_theme_constant_override("v_separation", 10)
-		body.add_child(grid_cards)
-		for i in range(current_choices.size()):
-			grid_cards.add_child(_offer_column(i))
-	else:
-		var cards := HBoxContainer.new()
-		cards.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		cards.add_theme_constant_override("separation", 8 if many else (10 if portrait else 12))
-		body.add_child(cards)
-		for i in range(current_choices.size()):
-			cards.add_child(_offer_column(i))
+	var columns := 3 if many and portrait else maxi(1, current_choices.size())
+	var cards: HBoxContainer
+	for i in range(current_choices.size()):
+		if i % columns == 0:
+			cards = HBoxContainer.new()
+			cards.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			cards.add_theme_constant_override("separation", 10 if many else 16)
+			body.add_child(cards)
+		cards.add_child(_offer_column(i, i * 0.06 if dealing else 0.0 if changed == i else -1.0))
 	if bool(ConfigDB.floors[floor_index].get("isBoss", false)):
 		body.add_child(_rest_card())
-	var slot_cap := _mk_label("卡槽", 24 if portrait else 18, Color(0.25, 0.28, 0.4))
-	slot_cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	body.add_child(slot_cap)
+	var cap_n := int(ConfigDB.settings.get("slotCount", 10))
+	var slot_header := HBoxContainer.new()
+	var slot_cap := _mk_label("卡槽   %d / %d" % [player.slots.size(), cap_n], 32 if portrait else 17, TowerUI.GOLD)
+	slot_cap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slot_header.add_child(slot_cap)
+	slot_header.add_child(_mk_label("丢弃消耗 %d 个逆转核心" % int(ConfigDB.settings.get("discardCost", 1)), 26 if portrait else 14, TowerUI.MUTED))
+	body.add_child(slot_header)
 	var grid := GridContainer.new()
-	grid.columns = 5
+	grid.columns = 2 if portrait else 5
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_theme_constant_override("h_separation", 10)
 	grid.add_theme_constant_override("v_separation", 10)
-	var cap_n := int(ConfigDB.settings.get("slotCount", 10))
 	for i in cap_n:
 		grid.add_child(_slot_panel(i))
 	body.add_child(grid)
+	if scroll_y > 0:
+		scroll.set_deferred("scroll_vertical", scroll_y)
 
-func _offer_column(i: int) -> Control:
+func _offer_column(i: int, deal_delay: float) -> Control:
 	var u: Dictionary = current_choices[i]
 	var selected: bool = pending_pick == i
 	var portrait := _window_is_portrait()
@@ -3995,98 +4051,74 @@ func _offer_column(i: int) -> Control:
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.add_theme_constant_override("separation", 8)
 	var btn := Button.new()
-	var base_h := 148.0 if compact else (132.0 if portrait else 156.0)
-	if compact and portrait:
-		base_h = 168.0
+	var base_h := 464.0 if portrait else 218.0
+	if compact:
+		base_h = 344.0 if portrait else 246.0
 	btn.custom_minimum_size = Vector2(0, base_h)
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn.focus_mode = Control.FOCUS_NONE
-	btn.text = ""
-	var border := Color(0.72, 0.48, 0.12) if selected else Color(0.55, 0.48, 0.4)
-	var bg := Color(1, 0.97, 0.9) if selected else Color(0.98, 0.96, 0.93)
-	btn.add_theme_stylebox_override("normal", _offer_style(bg, border, 4 if selected else 2))
-	btn.add_theme_stylebox_override("hover", _offer_style(bg.lightened(0.04), border, 4 if selected else 2))
-	btn.add_theme_stylebox_override("pressed", _offer_style(bg.darkened(0.04), border, 4 if selected else 2))
-	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	for st in ["normal", "hover", "pressed", "focus"]:
+		btn.add_theme_stylebox_override(st, StyleBoxEmpty.new())
 	if not selected and pending_pick >= 0:
-		btn.modulate = Color(0.62, 0.62, 0.62)
-	var row := HBoxContainer.new()
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.set_anchors_preset(Control.PRESET_FULL_RECT)
-	row.offset_left = 16
-	row.offset_top = 14
-	row.offset_right = -16
-	row.offset_bottom = -14
-	row.add_theme_constant_override("separation", 12)
-	btn.add_child(row)
-	var icon := TextureRect.new()
-	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	icon.custom_minimum_size = Vector2(32, 32) if compact else (Vector2(36, 36) if portrait else Vector2(44, 44))
-	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	if u.has("icon"):
-		icon.texture = _tex(str(u.icon))
-	row.add_child(icon)
+		btn.modulate = Color(0.81, 0.83, 0.88)
+	var art := CardFace.new()
+	btn.add_child(art)
+	art.setup(btn, u, selected, portrait, _tex(str(u.get("icon", "res://assets/cards/core.svg"))))
+	if portrait and compact:
+		art.art_height = 132.0
+	if deal_delay >= 0.0:
+		art.ready.connect(art.deal.bind(deal_delay), CONNECT_ONE_SHOT)
+	var badge := _mk_label(" %d " % (i + 1), 26 if portrait else 16, TowerUI.TEXT)
+	badge.add_theme_stylebox_override("normal", TowerUI.box(TowerUI.INK, TowerUI.EDGE, 5, 1, 2))
+	badge.position = Vector2(12, 12)
+	art.add_child(badge)
+	var kind := "专精" if _is_spec_card(u) else "效果" if u.get("cardType") == "effect" else "属性"
+	var tag := _mk_label("✓ 已选" if selected else kind, 23 if portrait else 14, TowerUI.GOLD if selected else TowerUI.accent(u))
+	tag.add_theme_stylebox_override("normal", TowerUI.box(TowerUI.INK, Color.TRANSPARENT, 4, 0, 3))
+	tag.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	tag.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	tag.offset_right = -12
+	tag.offset_top = 12
+	art.add_child(tag)
 	var texts := VBoxContainer.new()
-	texts.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	texts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	texts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	texts.add_theme_constant_override("separation", 6)
-	row.add_child(texts)
+	art.add_child(texts)
+	texts.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	texts.offset_left = 13
+	texts.offset_right = -13
+	texts.offset_top = art.art_height + (18 if portrait else 10)
+	texts.add_theme_constant_override("separation", 8 if portrait else 1)
 	var face := _card_face(u, selected)
-	var name_l := _mk_label(str(face.title), 16 if compact else (18 if portrait else 20), Color(0.12, 0.08, 0.06))
-	name_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var name_l := _mk_label(str(face.title), 35 if portrait else 21, TowerUI.GOLD if selected else TowerUI.TEXT)
+	name_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	texts.add_child(name_l)
 	var desc_l := RichTextLabel.new()
 	desc_l.bbcode_enabled = true
 	desc_l.fit_content = true
 	desc_l.scroll_active = false
 	desc_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	desc_l.add_theme_font_size_override("normal_font_size", 13 if compact else (14 if portrait else 15))
-	desc_l.add_theme_color_override("default_color", Color(0.28, 0.22, 0.16))
-	desc_l.text = str(face.body)
+	desc_l.add_theme_font_size_override("normal_font_size", 27 if portrait else 16)
+	desc_l.add_theme_color_override("default_color", TowerUI.MUTED)
+	desc_l.text = "[center]%s[/center]" % str(face.body)
 	desc_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	texts.add_child(desc_l)
 	var idx := i
 	btn.pressed.connect(func(): choose_upgrade(idx))
 	choice_buttons.append(btn)
-	var warn := _mk_label("", 12, Color(0.55, 0.22, 0.14))
-	warn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	warn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	warn.custom_minimum_size = Vector2(0, 28)
-	if selected and _is_spec_card(u) and _spec_target_count(u) == 0:
-		warn.text = "无可强化的卡，此卡无任何效果"
-	col.add_child(warn)
 	col.add_child(btn)
 	var reroll := Button.new()
-	reroll.text = "刷新"
-	reroll.custom_minimum_size = Vector2(0, 52 if portrait else 40)
+	reroll.text = "刷新  ×%d" % int(ConfigDB.settings.get("rerollCost", 1))
+	reroll.icon = TowerUI.CORE
+	reroll.expand_icon = true
+	reroll.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	reroll.add_theme_constant_override("icon_max_width", 38 if portrait else 23)
+	reroll.custom_minimum_size = Vector2(0, 80 if portrait else 39)
 	reroll.focus_mode = Control.FOCUS_NONE
-	reroll.add_theme_font_size_override("font_size", 22 if portrait else 16)
-	reroll.add_theme_color_override("font_color", Color(0.12, 0.18, 0.32))
-	reroll.add_theme_color_override("font_hover_color", Color(0.12, 0.18, 0.32))
-	reroll.add_theme_color_override("font_pressed_color", Color(0.12, 0.18, 0.32))
-	reroll.add_theme_stylebox_override("normal", _flat_choice_style(Color(0.86, 0.9, 0.96), Color(0.35, 0.45, 0.62)))
-	reroll.add_theme_stylebox_override("hover", _flat_choice_style(Color(0.94, 0.96, 1.0), Color(0.35, 0.45, 0.62)))
-	reroll.add_theme_stylebox_override("pressed", _flat_choice_style(Color(0.75, 0.82, 0.9), Color(0.35, 0.45, 0.62)))
-	reroll.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	reroll.add_theme_font_size_override("font_size", 30 if portrait else 16)
+	TowerUI.button(reroll)
 	reroll.pressed.connect(func(): reroll_choice(idx))
 	col.add_child(reroll)
 	return col
-
-func _offer_style(bg: Color, border: Color, width: int) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(width)
-	sb.set_corner_radius_all(12)
-	sb.content_margin_left = 8
-	sb.content_margin_right = 8
-	sb.content_margin_top = 8
-	sb.content_margin_bottom = 8
-	return sb
 
 func _rest_card() -> Control:
 	var portrait := _window_is_portrait()
@@ -4097,18 +4129,18 @@ func _rest_card() -> Control:
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn.clip_contents = true
 	var can_buy: bool = (not rest_bought) and int(player.get("cores", 0)) >= 2
-	var bg := Color(0.9, 0.95, 0.88) if can_buy or rest_bought else Color(0.86, 0.86, 0.86)
-	btn.add_theme_stylebox_override("normal", _offer_style(bg, Color(0.3, 0.5, 0.32), 2))
-	btn.add_theme_stylebox_override("hover", _offer_style(bg.lightened(0.03), Color(0.3, 0.5, 0.32), 2))
-	btn.add_theme_stylebox_override("pressed", _offer_style(bg.darkened(0.04), Color(0.3, 0.5, 0.32), 2))
-	btn.add_theme_stylebox_override("disabled", _offer_style(Color(0.84, 0.84, 0.84), Color(0.6, 0.6, 0.6), 2))
+	btn.custom_minimum_size.y = 76 if portrait else 40
+	btn.add_theme_stylebox_override("normal", TowerUI.box(Color("#12323a"), Color("#34867d")))
+	btn.add_theme_stylebox_override("hover", TowerUI.box(Color("#204952"), TowerUI.MINT))
+	btn.add_theme_stylebox_override("pressed", TowerUI.box(Color("#132835"), TowerUI.MINT))
+	btn.add_theme_stylebox_override("disabled", TowerUI.box(TowerUI.PANEL, TowerUI.EDGE))
 	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	btn.disabled = not can_buy
 	if not can_buy and not rest_bought:
 		btn.modulate = Color(0.7, 0.7, 0.7)
 	var title := "休息" if not rest_bought else "已休息"
 	var detail := "回复 40% 生命，花费 2 个逆转核心" if not rest_bought else "这一次已经休息过了"
-	var line := _mk_label("%s    %s" % [title, detail], 15 if portrait else 16, Color(0.12, 0.22, 0.14))
+	var line := _mk_label("%s    %s" % [title, detail], 29 if portrait else 16, TowerUI.MINT if can_buy else TowerUI.MUTED)
 	line.set_anchors_preset(Control.PRESET_FULL_RECT)
 	line.offset_left = 12
 	line.offset_right = -12
@@ -4154,7 +4186,7 @@ func _plus_name(base: String, pluses: int) -> String:
 func _gnum(text: String, green: bool) -> String:
 	if not green:
 		return text
-	return "[color=#148c3a]%s[/color]" % text
+	return "[color=#70ffca]%s[/color]" % text
 
 func _card_body(id: String, level: int, green: bool, fallback: String) -> String:
 	if id == "multishot":
@@ -4223,44 +4255,44 @@ func _slot_panel(index: int) -> Control:
 	var portrait := _window_is_portrait()
 	var panel_slot := PanelContainer.new()
 	panel_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	panel_slot.custom_minimum_size = Vector2(0, 64 if portrait else 52)
+	panel_slot.custom_minimum_size = Vector2(0, 97 if portrait else 48)
 	var filled: bool = index < player.slots.size()
-	panel_slot.add_theme_stylebox_override("panel", _chip_style(Color(0.97, 0.95, 0.9) if filled else Color(0.9, 0.9, 0.92), Color(0.55, 0.48, 0.36) if filled else Color(0.7, 0.7, 0.72)))
-	var box: BoxContainer = VBoxContainer.new() if portrait else HBoxContainer.new()
+	var target := filled and _spec_hits_slot(player.slots[index], _selected_spec_card())
+	var border := TowerUI.MINT if target else TowerUI.EDGE if filled else Color("#2a3656")
+	var fill := Color("#16383f") if target else TowerUI.PANEL if filled else Color("#10172d")
+	panel_slot.add_theme_stylebox_override("panel", TowerUI.box(fill, border, 7, 2 if target else 1, 5))
+	var box := HBoxContainer.new()
 	box.add_theme_constant_override("separation", 4)
 	panel_slot.add_child(box)
 	if not filled:
-		var empty := _mk_label("空", 20 if portrait else 16, Color(0.55, 0.52, 0.5))
+		var empty := _mk_label("—  %02d  —" % (index + 1), 27 if portrait else 14, Color("#8191b2"))
 		empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		empty.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		box.add_child(empty)
 		return panel_slot
 	var slot: Dictionary = player.slots[index]
+	var upgrade := _upgrade_by_id(str(slot.id))
+	box.add_child(TowerUI.icon(_tex(str(upgrade.icon)), 55 if portrait else 28))
 	var name_row := HBoxContainer.new()
 	name_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	name_row.add_theme_constant_override("separation", 0)
-	var name_l := _mk_label(UpgradeRulesLib.slot_label(slot), 13 if portrait else 14, Color(0.15, 0.1, 0.08))
+	var name_l := _mk_label(UpgradeRulesLib.slot_label(slot), 29 if portrait else 14, TowerUI.MINT if target else TowerUI.TEXT)
 	name_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	name_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	name_l.clip_text = true
 	name_row.add_child(name_l)
-	if _spec_hits_slot(slot, _selected_spec_card()):
-		var plus := _mk_label("+", 16 if portrait else 16, Color(0.08, 0.55, 0.23))
+	if target:
+		var plus := _mk_label("+", 32 if portrait else 16, TowerUI.MINT)
 		plus.custom_minimum_size = Vector2(14, 0)
 		name_row.add_child(plus)
 	box.add_child(name_row)
 	var drop := Button.new()
 	drop.text = "丢弃"
-	drop.custom_minimum_size = Vector2(0, 36 if portrait else 28)
+	drop.custom_minimum_size = Vector2(99 if portrait else 42, 68 if portrait else 32)
+	drop.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	drop.focus_mode = Control.FOCUS_NONE
-	drop.add_theme_font_size_override("font_size", 18 if portrait else 14)
-	drop.add_theme_color_override("font_color", Color(0.4, 0.12, 0.1))
-	drop.add_theme_color_override("font_hover_color", Color(0.4, 0.12, 0.1))
-	drop.add_theme_color_override("font_pressed_color", Color(0.4, 0.12, 0.1))
-	drop.add_theme_stylebox_override("normal", _flat_choice_style(Color(0.96, 0.86, 0.82), Color(0.62, 0.32, 0.28)))
-	drop.add_theme_stylebox_override("hover", _flat_choice_style(Color(1, 0.9, 0.86), Color(0.62, 0.32, 0.28)))
-	drop.add_theme_stylebox_override("pressed", _flat_choice_style(Color(0.9, 0.7, 0.66), Color(0.62, 0.32, 0.28)))
-	drop.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	drop.add_theme_font_size_override("font_size", 28 if portrait else 14)
+	TowerUI.button(drop, false, true)
 	var slot_i := index
 	drop.pressed.connect(func(): discard_slot_at(slot_i))
 	box.add_child(drop)
@@ -4275,10 +4307,14 @@ func _show_end(win: bool) -> void:
 	_update_joystick_visibility()
 	_set_menu_backdrop(false)
 	overlay.visible = true
-	_panel_colors(Color(0.55, 0.38, 0.08) if win else Color(0.6, 0.15, 0.12))
+	var accent := TowerUI.GOLD if win else TowerUI.RED
+	panel_bg.add_theme_stylebox_override("panel", TowerUI.box(TowerUI.PANEL, accent, 15, 2))
+	_panel_colors(accent)
+	body_label.add_theme_color_override("font_color", TowerUI.TEXT)
+	note_label.add_theme_color_override("font_color", TowerUI.MUTED)
 	title_label.text = "通关！" if win else "本局失败"
 	title_label.add_theme_font_size_override("font_size", 40)
-	body_label.text = "你清完了塔里的怪物。" if win else "你倒下了。"
+	body_label.text = "你清完了塔里的怪物。" if win else "你倒在了第 %d 层。" % (floor_index + 1)
 	body_label.add_theme_font_size_override("font_size", 17)
 	_clear_extra()
 	extra_box.visible = true
@@ -4295,14 +4331,15 @@ func _show_end(win: bool) -> void:
 	grid.add_theme_constant_override("h_separation", 28)
 	grid.add_theme_constant_override("v_separation", 6)
 	for line in lines:
-		var lab := _mk_label(str(line), 16, Color(0.22, 0.18, 0.16))
+		var lab := _mk_label(str(line), 18, TowerUI.TEXT)
+		lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		grid.add_child(lab)
 	extra_box.add_child(grid)
 	var block := VBoxContainer.new()
 	block.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	block.add_theme_constant_override("separation", 4)
-	var cap := _mk_label("本局强化", 15, Color(0.4, 0.35, 0.32))
+	var cap := _mk_label("本局强化", 17, TowerUI.GOLD)
 	cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	block.add_child(cap)
 	block.add_child(_upgrade_icons_row(picked_upgrades))

@@ -6,7 +6,7 @@
     "effect": "attackDamageAdd",
     "value": 4,
     "weight": 20,
-    "icon": "res://assets/tiny/tile_0104.png",
+    "icon": "res://assets/cards/atk_boost.svg",
     "category": "输出",
     "cardType": "base",
     "stat": "attack"
@@ -18,7 +18,7 @@
     "effect": "attackIntervalMul",
     "value": -0.12,
     "weight": 20,
-    "icon": "res://assets/tiny/tile_0129.png",
+    "icon": "res://assets/cards/aspd_boost.svg",
     "category": "攻速",
     "cardType": "base",
     "stat": "attackSpeed"
@@ -30,7 +30,7 @@
     "effect": "maxHpAdd",
     "value": 20,
     "weight": 20,
-    "icon": "res://assets/tiny/tile_0115.png",
+    "icon": "res://assets/cards/hp_boost.svg",
     "category": "血量",
     "cardType": "base",
     "stat": "hp"
@@ -43,7 +43,7 @@
     "value": 15,
     "weight": 15,
     "maxStacks": 4,
-    "icon": "res://assets/tiny/tile_0113.png",
+    "icon": "res://assets/cards/move_boost.svg",
     "category": "移速",
     "cardType": "base",
     "stat": "move"
@@ -55,7 +55,7 @@
     "effect": "specialize",
     "value": 0.8,
     "weight": 4,
-    "icon": "res://assets/tiny/tile_0103.png",
+    "icon": "res://assets/cards/atk_spec.svg",
     "category": "输出",
     "cardType": "spec",
     "stat": "attack"
@@ -67,7 +67,7 @@
     "effect": "specialize",
     "value": 0.8,
     "weight": 4,
-    "icon": "res://assets/tiny/tile_0119.png",
+    "icon": "res://assets/cards/aspd_spec.svg",
     "category": "攻速",
     "cardType": "spec",
     "stat": "attackSpeed"
@@ -79,7 +79,7 @@
     "effect": "specialize",
     "value": 0.8,
     "weight": 4,
-    "icon": "res://assets/tiny/tile_0120.png",
+    "icon": "res://assets/cards/hp_spec.svg",
     "category": "血量",
     "cardType": "spec",
     "stat": "hp"
@@ -92,7 +92,7 @@
     "value": 0.5,
     "weight": 2,
     "maxStacks": 2,
-    "icon": "res://assets/tiny/tile_0127.png",
+    "icon": "res://assets/cards/split.svg",
     "category": "效果",
     "cardType": "effect",
     "stat": "bullet"
@@ -107,7 +107,7 @@
     "weight": 2,
     "maxStacks": 2,
     "exclusive": ["pierce", "blast"],
-    "icon": "res://assets/tiny/tile_0095.png",
+    "icon": "res://assets/cards/bounce.svg",
     "category": "效果",
     "cardType": "effect",
     "stat": "bullet"
@@ -119,7 +119,7 @@
     "effect": "multishot",
     "weight": 2,
     "maxStacks": 3,
-    "icon": "res://assets/tiny/tile_0106.png",
+    "icon": "res://assets/cards/multishot.svg",
     "category": "效果",
     "cardType": "effect",
     "stat": "bullet"
@@ -134,7 +134,7 @@
     "weight": 2,
     "maxStacks": 1,
     "exclusive": ["bounce", "blast"],
-    "icon": "res://assets/tiny/tile_0130.png",
+    "icon": "res://assets/cards/pierce.svg",
     "category": "效果",
     "cardType": "effect",
     "stat": "bullet"
@@ -157,7 +157,7 @@
     "knockDistance": 150,
     "turnRate": 90,
     "hitDamageRatio": 0.6,
-    "icon": "res://assets/tiny/tile_0118.png",
+    "icon": "res://assets/cards/charge.svg",
     "category": "效果",
     "cardType": "effect",
     "stat": "charge"
@@ -172,7 +172,7 @@
     "radius": 40,
     "ratio": 0.35,
     "exclusive": ["bounce", "pierce"],
-    "icon": "res://assets/tiny/tile_0123.png",
+    "icon": "res://assets/cards/blast.svg",
     "category": "效果",
     "cardType": "effect",
     "stat": "bullet"
@@ -185,7 +185,7 @@
     "weight": 2,
     "maxStacks": 3,
     "ratios": [0.15, 0.3, 0.45],
-    "icon": "res://assets/tiny/tile_0114.png",
+    "icon": "res://assets/cards/cycle.svg",
     "category": "效果",
     "cardType": "effect",
     "stat": "cooldown"
@@ -203,7 +203,7 @@
     "perMove": 0.5,
     "damageMul": 1.3,
     "intervalDiv": 1.5,
-    "icon": "res://assets/tiny/tile_0126.png",
+    "icon": "res://assets/cards/flow.svg",
     "category": "效果",
     "cardType": "effect",
     "stat": "cooldown"
@@ -225,7 +225,7 @@
     "speedBonus": 0.25,
     "knockRadius": 350,
     "knockDistance": 150,
-    "icon": "res://assets/tiny/tile_0116.png",
+    "icon": "res://assets/cards/fate.svg",
     "category": "效果",
     "cardType": "effect",
     "stat": "fate"

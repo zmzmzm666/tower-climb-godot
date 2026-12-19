@@ -19,7 +19,7 @@
     ├── project.godot
     ├── export_presets.cfg
     ├── data/                       # JSON 配置表
-    ├── assets/                     # CC0 素材
+    ├── assets/                     # 原创卡图与场景、第三方音画素材和字体
     ├── scenes/main.tscn
     ├── scripts/
     ├── docs/
@@ -36,7 +36,7 @@
 | --- | --- |
 | 移动 | WASD / 方向键 |
 | 攻击 | 自动攻击索敌范围内最近敌人 |
-| 层间强化 | 鼠标点击，或数字键 1/2/3。跳过：点「跳过」或按 Q |
+| 层间强化 | 点击或按卡面数字选中，再选同一张可取消；点「继续」/「下一层」或按 Enter 确认，不选即跳过本次 |
 | 暂停 | 右上角「暂停」，或按 P / Esc |
 | 开始爬塔 | 主页按钮，或在主页按 Enter |
 | 返回主页 | 失败或通关后的按钮，或 Enter |
@@ -50,6 +50,20 @@
 `data/deck.json` 把 16 张牌放进本局牌池。局外自选卡先隐藏。选卡界面可以刷新、丢弃，选中的卡要再点「下一层」才生效。不选直接点「下一层」就是跳过。
 
 选用 JSON 而不是 Godot Resource：策划改表不需要打开 Godot，git diff 清晰，方便和设计表对照。
+
+## V0.3.1 · 界面与卡牌表现
+
+基于 V0.3.0 的奖励关和随机怪物规则，仅调整表现。卡面、卡槽、暂停和结算复用 `data/upgrades.json` 的 `icon`，对应 `assets/cards/<id>.svg`。替换图标后用 Godot 重新导入。主题和卡面绘制在 `scripts/ui/`，战斗光效只读取已有技能及弹道状态。
+
+在仓库根目录运行以下命令。第二项检查楼层与数值，第三项检查卡图、三选一与五选一的描述边界、选卡、刷新、丢弃和连续领奖：
+
+```sh
+godot --headless --path . --import
+godot --headless --path . -- --check-balance
+godot --headless --path . --script res://scripts/tools/check_card_ui.gd
+```
+
+布局复核使用 960×600 横屏和 420×760 竖屏。项目的 Codex 技能匹配规则在 `AGENTS.md`，按任务选用本机已安装的技能，不是游戏运行依赖。
 
 ## 导出网页
 
