@@ -3,6 +3,8 @@ extends RefCounted
 ## godot --headless --path . -- --check-balance
 
 const Rules = preload("res://scripts/core/upgrade_rules.gd")
+const FloorRulesLib = preload("res://scripts/core/floor_rules.gd")
+const RewardRulesLib = preload("res://scripts/core/reward_rules.gd")
 const GameScript = preload("res://scripts/game_world.gd")
 
 var failures: int = 0
@@ -101,12 +103,16 @@ func _check_config() -> void:
 	_expect(int(by_id.blast.weight) == 2 and int(by_id.blast.maxStacks) == 1 and _near(float(by_id.blast.radius), 40.0) and _near(float(by_id.blast.ratio), 0.35), "子弹爆破")
 	_expect(int(by_id.cycle.weight) == 2 and int(by_id.cycle.maxStacks) == 3 and _near(float(by_id.cycle.ratios[2]), 0.45), "循环三级缩短 45%")
 	_expect(int(by_id.flow.weight) == 2 and _near(float(by_id.flow.cooldown), 20.0) and _near(float(by_id.flow.slow), 0.2) and _near(float(by_id.flow.baseDuration), 1.5) and _near(float(by_id.flow.perMove), 0.5), "心流时刻")
+	_expect(_near(float(by_id.flow.damageMul), 1.3) and _near(float(by_id.flow.intervalDiv), 1.5), "心流时刻伤害和攻击间隔")
+	_expect(_near(float(ConfigDB.settings.rewardChance), 0.2) and _near(float(ConfigDB.settings.rewardPityChance), 0.5) and int(ConfigDB.settings.rewardPityMisses) == 4, "奖励关概率和保底")
+	_expect(_near(float(ConfigDB.settings.rewardTimeLimit), 30.0) and int(ConfigDB.settings.rewardCores) == 3 and int(ConfigDB.settings.rewardPickCount) == 5, "奖励关时限、核心和五选一")
+	_expect(_near(float(ConfigDB.settings.monsterFloatRatio), 0.35) and _near(float(ConfigDB.settings.monsterCountTolerance), 0.12) and _near(float(ConfigDB.settings.monsterHpTolerance), 0.08), "怪物随机浮动和容差")
 	_expect(int(by_id.fate.weight) == 2 and int(by_id.fate.coreNeed) == 10 and _near(float(by_id.fate.freeze), 3.0) and _near(float(by_id.fate.reviveHp), 10.0) and _near(float(by_id.fate.tempHp), 200.0), "逆转大局")
 	_expect(_near(float(by_id.fate.damageBonus), 0.3) and _near(float(by_id.fate.speedBonus), 0.25) and _near(float(by_id.fate.knockRadius), 350.0) and _near(float(by_id.fate.knockDistance), 150.0), "逆转大局的增益和击退")
 	_expect(bool(ConfigDB.deck.get("hideCustomDeck", false)), "局外自选卡隐藏")
 	_expect(ConfigDB.deck.baseUpgradeIds == want_ids, "牌池包含这 16 张")
 	var font: Font = load("res://assets/fonts/NotoSansSC-Game.otf")
-	for ch in ["裂", "弹", "绝", "穿", "冲", "逆", "刷", "弃", "槽", "远", "活", "循", "爆", "破", "吧", "炸", "波", "慢", "濒", "耗"]:
+	for ch in ["裂", "弹", "绝", "穿", "冲", "逆", "刷", "弃", "槽", "远", "活", "循", "爆", "破", "吧", "炸", "波", "慢", "濒", "耗", "奖", "励", "挑", "战", "限", "伤"]:
 		_expect(font.has_char(ch.unicode_at(0)), "字体缺字 %s" % ch)
 
 func _check_rules() -> void:
@@ -212,14 +218,57 @@ func _check_rules() -> void:
 	_expect(_near(Rules.floor_damage(1.0, 12.0, 0.2), 2.4), "伤害低于攻击力 20% 时拉回下限")
 	_expect(_near(Rules.charge_start_speed(230.0, 100.0, 100.0), 130.0), "冲撞初速度是移速减 100")
 	_expect(_near(Rules.charge_start_speed(150.0, 100.0, 100.0), 100.0), "冲撞初速度最低 100")
+	_check_v030_rules()
 
 	var rolls: Array = Rules.weighted_sample(ConfigDB.upgrades, 1, [0.0])
 	_expect(str(rolls[0].id) == "atk_boost", "权重抽样 roll=0 抽到输出强化")
 	var second: Array = Rules.weighted_sample(ConfigDB.upgrades, 1, [20.0 / 97.0])
 	_expect(str(second[0].id) == "aspd_boost", "权重边界抽到攻速强化")
 
+func _check_v030_rules() -> void:
+	var miss := RewardRulesLib.roll_floor(false, 0, false, ConfigDB.settings, 0.19)
+	_expect(bool(miss.appeared) and int(miss.misses) == 0, "20% 内出现奖励关")
+	var no := RewardRulesLib.roll_floor(false, 0, false, ConfigDB.settings, 0.2)
+	_expect(not bool(no.appeared) and int(no.misses) == 1, "20% 外不出现")
+	var after_four := RewardRulesLib.roll_floor(false, 4, true, ConfigDB.settings, 0.49)
+	_expect(bool(after_four.appeared) and _near(float(after_four.chance), 0.5), "连续 4 关未出现后概率 50%")
+	var boss_skip := RewardRulesLib.roll_floor(true, 4, true, ConfigDB.settings, 0.0)
+	_expect(not bool(boss_skip.appeared) and bool(boss_skip.pity_pending), "保底遇到 Boss 层顺延")
+	_expect(RewardRulesLib.reward_count(true, false, true, true) == 1, "只选一个且成功给一份")
+	_expect(RewardRulesLib.reward_count(true, true, true, true) == 2, "两个都成功给两份")
+	_expect(RewardRulesLib.reward_count(true, true, true, false) == 0, "两个都选时有一个失败就不给")
+	_expect(RewardRulesLib.reward_count(false, false, true, true) == 0, "两个都不选没有挑战奖励")
+	_expect(RewardRulesLib.extra_cores(1, ConfigDB.settings) == 3 and RewardRulesLib.extra_cores(2, ConfigDB.settings) == 6, "挑战核心 3 或 6")
+
+	var five: Array = Rules.reward_sample(ConfigDB.upgrades, 3, 2, [0.0, 0.0, 0.0, 0.0, 0.0])
+	_expect(five.size() == 5, "奖励五选一有 5 张")
+	_expect(str(five[3].cardType) == "effect" and str(five[4].cardType) == "effect", "第 4、第 5 张只出效果卡")
+
+	var saw_other := false
+	for floor_i in ConfigDB.floors.size():
+		var floor: Dictionary = ConfigDB.floors[floor_i]
+		var combos: Array = FloorRulesLib.valid_combos(floor, ConfigDB.enemies, ConfigDB.settings)
+		_expect(combos.size() > 0, "第 %d 层有可用怪物组合" % (floor_i + 1))
+		var base: Dictionary = FloorRulesLib.baseline_counts(floor)
+		for combo in combos:
+			var counts: Dictionary = combo
+			counts["boss"] = int(base.boss)
+			counts["boss_ranged"] = int(base.boss_ranged)
+			_expect(FloorRulesLib.within_tolerance(floor, counts, ConfigDB.enemies, ConfigDB.settings), "第 %d 层组合落在容差内" % (floor_i + 1))
+			if floor_i == 0 and (int(counts.runner) > 0 or int(counts.tank) > 0 or int(counts.ranged) > 0):
+				saw_other = true
+		var rolled: Array = FloorRulesLib.roll_spawns(floor, ConfigDB.enemies, ConfigDB.settings, 0)
+		var rolled_counts := {"grunt": 0, "runner": 0, "tank": 0, "ranged": 0, "boss": 0, "boss_ranged": 0}
+		for s in rolled:
+			rolled_counts[str(s.type)] = int(s.count)
+		_expect(int(rolled_counts.boss) == int(base.boss) and int(rolled_counts.boss_ranged) == int(base.boss_ranged), "第 %d 层 Boss 数量不变" % (floor_i + 1))
+	_expect(saw_other, "第 1 层可以出现其他小怪")
+
 func _check_game(game) -> void:
+	game.reward_debug = 0
 	game.start_run()
+	if game.state == GameScript.State.CHALLENGE:
+		game.confirm_challenge()
 	_expect(_near(game.arena_size.x, 1344.0) and _near(game.arena_size.y, 960.0), "运行时地图尺寸")
 	var lim: Rect2 = game._player_move_limits()
 	_expect(_near(lim.position.x, 48.0 + float(game.player.radius)), "角色停在墙内侧")
@@ -291,6 +340,98 @@ func _check_game(game) -> void:
 	_expect(float(game.player.fate_freeze) > 2.0 and int(game.player.cores) == 0, "濒死且核心够时进入逆转并扣 10 核心")
 	game._update_playing(3.2)
 	_expect(_near(float(game.player.hp), 10.0) and _near(float(game.player.temp_hp), 200.0), "暂停结束后以 10 点生命和 200 临时生命复活")
+	_check_v030_game(game)
+
+func _check_v030_game(game) -> void:
+	game.reward_debug = 0
+	game.start_run()
+	if game.state == GameScript.State.CHALLENGE:
+		game.confirm_challenge()
+	game.apply_upgrade(game._upgrade_by_id("charge"))
+	game.player.hp = 100.0
+	game.enemies.clear()
+	game._spawn_enemy("grunt", game.player.pos + Vector2(40, 0))
+	game._spawn_enemy("tank", game.player.pos + Vector2(80, 0))
+	var grunt: Dictionary = game.enemies[0]
+	var tank: Dictionary = game.enemies[1]
+	grunt.hp = 40.0
+	tank.hp = 200.0
+	var tank_before := float(tank.hp)
+	game.player.pos = Vector2(400, 400)
+	grunt.pos = game.player.pos + Vector2(30, 0)
+	tank.pos = game.player.pos + Vector2(70, 0)
+	game._end_charge(game._upgrade_by_id("charge"))
+	_expect(float(grunt.hp) <= 0.0, "结束震击在生命更高时击杀")
+	_expect(_near(float(tank.hp), tank_before - 60.0), "结束震击在生命不够时造成当前生命 60%")
+	_expect(game.player.pos.distance_to(tank.pos) > 70.0, "结束震击仍会推开敌人")
+
+	game.apply_upgrade(game._upgrade_by_id("flow"))
+	game.player.flow_t = 1.2
+	_expect(_near(game._outgoing_attack(), float(game.player.attack_damage) * 1.3), "心流期间伤害乘 1.3")
+	_expect(_near(game._attack_gap(), float(game.player.attack_interval) / 1.5), "心流期间攻击间隔除以 1.5")
+	game.player.flow_t = 0.0
+	_expect(_near(game._outgoing_attack(), float(game.player.attack_damage)), "心流结束后伤害恢复")
+	_expect(_near(game._attack_gap(), float(game.player.attack_interval)), "心流结束后攻击间隔恢复")
+
+	_check_reward_payout(game, true, false, false, false, 1, 5)
+	_check_reward_payout(game, true, true, false, false, 2, 5)
+	_check_reward_payout(game, true, true, true, false, 0, 3)
+	_check_reward_payout(game, false, false, false, false, 0, 3)
+	game.reward_debug = 1
+	game.start_run()
+	game.challenge_nodamage = true
+	game.confirm_challenge()
+	game.player.temp_hp = 20.0
+	game.challenge_hurt = false
+	game._hurt_player(5.0)
+	_expect(game.challenge_hurt and _near(float(game.player.temp_hp), 15.0), "临时生命损失也算受伤")
+
+	game.reward_debug = 0
+	game.start_run()
+	if game.state == GameScript.State.CHALLENGE:
+		game.confirm_challenge()
+	var kinds := {}
+	for s in game.floor_spawns:
+		kinds[str(s.type)] = int(s.count)
+	var counts := {"grunt": int(kinds.get("grunt", 0)), "runner": int(kinds.get("runner", 0)), "tank": int(kinds.get("tank", 0)), "ranged": int(kinds.get("ranged", 0)), "boss": 0, "boss_ranged": 0}
+	_expect(FloorRulesLib.within_tolerance(ConfigDB.floors[0], counts, ConfigDB.enemies, ConfigDB.settings), "开局第 1 层构成落在容差内")
+	var banner_n := 0
+	for c in game._floor_composition(ConfigDB.floors[0]):
+		banner_n += 1
+		_expect(str(c.text).find("×") >= 0, "开场横幅写出实际数量")
+	_expect(banner_n == game.floor_spawns.size(), "开场横幅显示本层实际构成")
+
+func _check_reward_payout(game, pick_time: bool, pick_hp: bool, hurt: bool, timeout: bool, want_rewards: int, want_choices: int) -> void:
+	game.reward_debug = 1
+	game.start_run()
+	_expect(game.state == GameScript.State.CHALLENGE, "强制奖励关会先进入选择")
+	game.challenge_time = pick_time
+	game.challenge_nodamage = pick_hp
+	game.confirm_challenge()
+	_expect(game.state == GameScript.State.PLAYING, "确认挑战后进入战斗")
+	if hurt:
+		game._hurt_player(8.0)
+	if timeout:
+		game.floor_time = 31.0
+		game._update_challenge_timeout()
+	game.enemies.clear()
+	game.spawn_queue.clear()
+	game.spawn_markers.clear()
+	var cores_before := int(game.player.cores)
+	game.state = GameScript.State.PLAYING
+	game._on_floor_cleared()
+	var extra := 3 * want_rewards
+	_expect(int(game.player.cores) == cores_before + 1 + extra, "挑战核心叠在通关核心上，期望额外 %d" % extra)
+	if want_rewards <= 0:
+		_expect(game.current_choices.size() == 3, "没有挑战奖励时仍是三选一")
+	else:
+		_expect(game.current_choices.size() == want_choices, "挑战成功后是五选一")
+		_expect(str(game.current_choices[3].cardType) == "effect" and str(game.current_choices[4].cardType) == "effect", "五选一后两张是效果卡")
+		if want_rewards == 2:
+			game.pending_pick = -1
+			game.confirm_next_floor()
+			_expect(game.state == GameScript.State.UPGRADE and game.current_choices.size() == 5, "两份奖励会连续两次五选一")
+			_expect(int(game.reward_pick_index) == 2, "第二次五选一")
 
 func _fresh() -> Dictionary:
 	return {

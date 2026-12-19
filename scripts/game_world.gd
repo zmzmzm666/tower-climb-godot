@@ -2,8 +2,10 @@ extends Node2D
 ## 俯视角爬塔：玩法对齐 HTML 白模。配置来自 ConfigDB（data/*.json）。
 
 const UpgradeRulesLib = preload("res://scripts/core/upgrade_rules.gd")
+const FloorRulesLib = preload("res://scripts/core/floor_rules.gd")
+const RewardRulesLib = preload("res://scripts/core/reward_rules.gd")
 
-enum State { HOME, DECK, COLLECTION, PLAYING, UPGRADE, GAMEOVER, VICTORY, PAUSED }
+enum State { HOME, DECK, COLLECTION, PLAYING, UPGRADE, GAMEOVER, VICTORY, PAUSED, CHALLENGE }
 
 var state: State = State.HOME
 var arena_size := Vector2(960, 600)
@@ -74,6 +76,21 @@ var choice_buttons: Array = []
 var upgrade_boss_mul: float = 1.0
 var _next_eid: int = 1
 var _charge_overlaps: Dictionary = {}
+var floor_spawns: Array = []
+var reward_misses: int = 0
+var reward_pity_pending: bool = false
+var reward_this_floor: bool = false
+var challenge_time: bool = false
+var challenge_nodamage: bool = false
+var challenge_time_on: bool = false
+var challenge_hp_on: bool = false
+var challenge_hurt: bool = false
+var challenge_timeout: bool = false
+var reward_picks_left: int = 0
+var reward_pick_index: int = 0
+var reward_pick_total: int = 0
+var challenge_root: Control
+var reward_debug: int = -1
 const PORTRAIT_RATIO := 1.0
 const PANEL_MIN_WIDTH_LAND := 640.0
 const PANEL_MIN_WIDTH_PORTRAIT := 280.0
@@ -230,6 +247,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			choose_upgrade(k - KEY_1)
 		elif state == State.UPGRADE and (k == KEY_ENTER or k == KEY_KP_ENTER):
 			confirm_next_floor()
+		elif state == State.CHALLENGE and (k == KEY_ENTER or k == KEY_KP_ENTER or k == KEY_SPACE):
+			confirm_challenge()
 		elif state == State.PLAYING and (k == KEY_P or k == KEY_ESCAPE):
 			_open_pause()
 		elif state == State.PAUSED and (k == KEY_P or k == KEY_ESCAPE or k == KEY_ENTER):
@@ -638,7 +657,8 @@ func _kind_base(kind: String) -> Dictionary:
 
 func _floor_composition(f: Dictionary) -> Array:
 	var out: Array = []
-	for s in f.spawns:
+	var spawns: Array = floor_spawns if not floor_spawns.is_empty() else f.spawns
+	for s in spawns:
 		var kind := str(s.type)
 		var base: Dictionary = _kind_base(kind)
 		out.append({"sprite": str(base.get("sprite", "")), "text": "%s ×%d" % [str(base.get("name", kind)), int(s.count)], "color": _col(base.get("markerColor", "#ffffff"), Color.WHITE).lightened(0.2)})
@@ -658,13 +678,46 @@ func start_run() -> void:
 	floor_index = 0
 	run_time = 0.0
 	kills = 0
+	reward_misses = 0
+	reward_pity_pending = false
+	reward_this_floor = false
+	_reset_challenge_flags()
+	reward_picks_left = 0
+	reward_pick_index = 0
+	reward_pick_total = 0
+	floor_spawns = []
 	Sfx.play("ui_click")
-	start_floor(0)
+	prepare_floor(0)
+
+func prepare_floor(idx: int) -> void:
+	floor_index = idx
+	var f: Dictionary = ConfigDB.floors[floor_index]
+	floor_spawns = FloorRulesLib.roll_spawns(f, ConfigDB.enemies, ConfigDB.settings)
+	var is_boss := bool(f.get("isBoss", false))
+	var unit := randf()
+	if reward_debug == 0:
+		unit = 1.0
+	elif reward_debug == 1 and not is_boss:
+		unit = 0.0
+	var rolled: Dictionary = RewardRulesLib.roll_floor(is_boss, reward_misses, reward_pity_pending, ConfigDB.settings, unit)
+	reward_misses = int(rolled.misses)
+	reward_pity_pending = bool(rolled.pity_pending)
+	reward_this_floor = bool(rolled.appeared)
+	_reset_challenge_flags()
+	if reward_this_floor:
+		_present_challenge()
+	else:
+		start_floor(idx)
 
 func start_floor(idx: int) -> void:
 	_set_menu_backdrop(false)
 	_set_panel_compact(false)
+	var reuse := (not floor_spawns.is_empty()) and floor_index == idx
 	floor_index = idx
+	if not reuse:
+		floor_spawns = FloorRulesLib.roll_spawns(ConfigDB.floors[floor_index], ConfigDB.enemies, ConfigDB.settings)
+		reward_this_floor = false
+		_reset_challenge_flags()
 	enemies.clear()
 	projectiles.clear()
 	effects.clear()
@@ -673,7 +726,7 @@ func start_floor(idx: int) -> void:
 	var f: Dictionary = ConfigDB.floors[floor_index]
 	var bosses: Array = []
 	var normal: Array = []
-	for s in f.spawns:
+	for s in floor_spawns:
 		for _i in range(int(s.count)):
 			var kind := str(s.type)
 			if kind == "boss" or kind == "boss_ranged":
@@ -692,6 +745,7 @@ func start_floor(idx: int) -> void:
 	_arm_floor_charge()
 	_arm_floor_flow()
 	_hide_pick_screen()
+	_hide_challenge_screen()
 	_close_pause()
 	Sfx.play("floor_start")
 	state = State.PLAYING
@@ -759,6 +813,7 @@ func _update_playing(dt: float) -> void:
 			return
 		_on_player_dead()
 		return
+	_update_challenge_timeout()
 	if spawn_queue.is_empty() and enemies.is_empty():
 		_on_floor_cleared()
 
@@ -879,7 +934,6 @@ func _update_charge(dt: float, wish: Vector2) -> void:
 
 func _resolve_charge_hits(card: Dictionary) -> void:
 	var now := {}
-	var ratio := _charge_stat("hitDamageRatio", 0.6)
 	for e in enemies:
 		if e.hp <= 0.0:
 			continue
@@ -889,14 +943,8 @@ func _resolve_charge_hits(card: Dictionary) -> void:
 		if _charge_overlaps.has(int(e.eid)):
 			continue
 		e.contact_timer = float(e.contact_interval)
-		if float(player.hp) > float(e.hp):
-			e.hp = 0.0
-			effects.append({"type": "text", "pos": e.pos + Vector2(-8, -float(e.radius) - 12), "text": "击杀", "color": Color(1, 0.85, 0.4), "time": 0.6, "size": 18})
-		else:
-			var dmg := float(player.hp) * ratio
-			e.hp -= dmg
-			e.flash = float(ConfigDB.settings.get("hitFlashTime", 0.12))
-			effects.append({"type": "text", "pos": e.pos + Vector2(-8, -float(e.radius) - 12), "text": str(int(round(dmg))), "color": Color(1, 0.7, 0.35), "time": 0.6, "size": 16})
+		var killed := _apply_charge_damage(e)
+		if not killed:
 			player.charge_dir = float(player.charge_dir) + PI
 			var away := Vector2.from_angle(float(player.charge_dir))
 			player.pos = e.pos + away * (float(e.radius) + float(player.radius) + 4.0)
@@ -904,6 +952,18 @@ func _resolve_charge_hits(card: Dictionary) -> void:
 			player.facing = float(player.charge_dir)
 		Sfx.play("hit")
 	_charge_overlaps = now
+
+func _apply_charge_damage(e: Dictionary) -> bool:
+	var ratio := _charge_stat("hitDamageRatio", 0.6)
+	if float(player.hp) > float(e.hp):
+		e.hp = 0.0
+		effects.append({"type": "text", "pos": e.pos + Vector2(-8, -float(e.radius) - 12), "text": "击杀", "color": Color(1, 0.85, 0.4), "time": 0.6, "size": 18})
+		return true
+	var dmg := float(player.hp) * ratio
+	e.hp -= dmg
+	e.flash = float(ConfigDB.settings.get("hitFlashTime", 0.12))
+	effects.append({"type": "text", "pos": e.pos + Vector2(-8, -float(e.radius) - 12), "text": str(int(round(dmg))), "color": Color(1, 0.7, 0.35), "time": 0.6, "size": 16})
+	return false
 
 func _end_charge(card: Dictionary) -> void:
 	var radius := _charge_stat("endRadius", 250.0)
@@ -913,6 +973,9 @@ func _end_charge(card: Dictionary) -> void:
 			continue
 		var delta: Vector2 = e.pos - player.pos
 		if delta.length() > radius:
+			continue
+		_apply_charge_damage(e)
+		if e.hp <= 0.0:
 			continue
 		if delta.length() < 1.0:
 			delta = Vector2.RIGHT
@@ -962,12 +1025,16 @@ func _outgoing_attack() -> float:
 	var d := float(player.attack_damage)
 	if float(player.get("fate_buff_t", 0.0)) > 0.0:
 		d *= 1.0 + float(_upgrade_by_id("fate").get("damageBonus", 0.3))
+	if float(player.get("flow_t", 0.0)) > 0.0:
+		d *= float(_upgrade_by_id("flow").get("damageMul", 1.3))
 	return d
 
 func _attack_gap() -> float:
 	var gap := float(player.attack_interval)
 	if float(player.get("fate_buff_t", 0.0)) > 0.0:
 		gap /= 1.0 + float(_upgrade_by_id("fate").get("speedBonus", 0.25))
+	if float(player.get("flow_t", 0.0)) > 0.0:
+		gap /= float(_upgrade_by_id("flow").get("intervalDiv", 1.5))
 	return gap
 
 func _enemy_time_scale() -> float:
@@ -1186,6 +1253,8 @@ func _hurt_player(dmg: float) -> void:
 		return
 	if float(player.get("charge_t", 0.0)) > 0.0 or float(player.get("fate_freeze", 0.0)) > 0.0:
 		return
+	if dmg > 0.0:
+		challenge_hurt = true
 	if float(player.get("temp_hp", 0.0)) > 0.0:
 		var absorb: float = minf(dmg, float(player.temp_hp))
 		player.temp_hp = float(player.temp_hp) - absorb
@@ -1493,7 +1562,9 @@ func _on_floor_cleared() -> void:
 	var per_floor := int(ConfigDB.settings.get("corePerFloor", 1))
 	var per_boss := int(ConfigDB.settings.get("corePerBoss", 1))
 	var bosses := int(player.get("boss_kills_floor", 0))
-	player.cores = int(player.get("cores", 0)) + per_floor + bosses * per_boss
+	var rewards := _challenge_reward_count()
+	var extra := RewardRulesLib.extra_cores(rewards, ConfigDB.settings)
+	player.cores = int(player.get("cores", 0)) + per_floor + bosses * per_boss + extra
 	player.boss_kills_floor = 0
 	if floor_index >= ConfigDB.floors.size() - 1:
 		state = State.VICTORY
@@ -1502,13 +1573,19 @@ func _on_floor_cleared() -> void:
 		if autoplay:
 			call_deferred("_maybe_shot", "04_victory")
 		return
-	state = State.UPGRADE
-	pending_pick = -1
-	rest_bought = false
-	upgrade_notice = ""
-	upgrade_boss_mul = float(ConfigDB.settings.get("bossEffectWeightMul", 1.5)) if bool(ConfigDB.floors[floor_index].get("isBoss", false)) else 1.0
-	current_choices = pick_choices()
-	_present_upgrade()
+	reward_picks_left = rewards
+	reward_pick_total = rewards
+	reward_pick_index = 1 if rewards > 0 else 0
+	if rewards > 0:
+		_begin_reward_pick()
+	else:
+		state = State.UPGRADE
+		pending_pick = -1
+		rest_bought = false
+		upgrade_notice = ""
+		upgrade_boss_mul = float(ConfigDB.settings.get("bossEffectWeightMul", 1.5)) if bool(ConfigDB.floors[floor_index].get("isBoss", false)) else 1.0
+		current_choices = pick_choices()
+		_present_upgrade()
 	Sfx.play("floor_clear")
 	if autoplay:
 		autoplay_timer = 0.0
@@ -1602,6 +1679,15 @@ func pick_choices() -> Array:
 	var n: int = mini(int(ConfigDB.settings.get("upgradeChoices", 3)), pool.size())
 	return UpgradeRulesLib.weighted_sample(pool, n)
 
+func pick_reward_choices() -> Array:
+	if run_deck.is_empty():
+		run_deck = _build_run_deck()
+	var pool: Array = UpgradeRulesLib.adjusted_cards(run_deck, player, 1.0)
+	var total := int(ConfigDB.settings.get("rewardPickCount", 5))
+	var effect_n := int(ConfigDB.settings.get("rewardEffectSlots", 2))
+	var normal_n := maxi(0, total - effect_n)
+	return UpgradeRulesLib.reward_sample(pool, normal_n, effect_n)
+
 func apply_upgrade(u: Dictionary) -> void:
 	UpgradeRulesLib.apply(player, u)
 	picked_upgrades.append(u)
@@ -1635,7 +1721,15 @@ func confirm_next_floor() -> void:
 	else:
 		Sfx.play("ui_click")
 	_hide_pick_screen()
-	start_floor(floor_index + 1)
+	if reward_picks_left > 1:
+		reward_picks_left -= 1
+		reward_pick_index += 1
+		_begin_reward_pick()
+		return
+	reward_picks_left = 0
+	reward_pick_total = 0
+	reward_pick_index = 0
+	prepare_floor(floor_index + 1)
 
 func skip_upgrade() -> void:
 	pending_pick = -1
@@ -1681,11 +1775,14 @@ func reroll_choice(i: int) -> void:
 			banned.append(str(current_choices[j].get("id", "")))
 	var current_id := str(current_choices[i].get("id", ""))
 	var pool: Array = UpgradeRulesLib.adjusted_cards(run_deck, player, upgrade_boss_mul)
+	var effect_only := reward_pick_total > 0 and i >= current_choices.size() - int(ConfigDB.settings.get("rewardEffectSlots", 2))
 	var fresh: Array = []
 	var fallback: Array = []
 	for c in pool:
 		var cid := str(c.get("id", ""))
 		if banned.has(cid):
+			continue
+		if effect_only and str(c.get("cardType", "")) != "effect":
 			continue
 		fallback.append(c)
 		if cid != current_id:
@@ -1783,13 +1880,13 @@ func _build_hud() -> void:
 	rem_box.add_theme_constant_override("separation", 3)
 	rem_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	# 第 6 轮：最小宽度从 150 收窄到 126（「剩余怪物：10 / 10」文字宽度），把空出来的宽度让给强化区
-	rem_box.custom_minimum_size = Vector2(126, 0)
+	rem_box.custom_minimum_size = Vector2(148, 0)
 	row.add_child(rem_box)
 	var rem := _mk_label("剩余怪物：0", 18)
 	rem_box.add_child(rem)
 	hud_nodes.remain = rem
 	var fbar := ProgressBar.new()
-	fbar.custom_minimum_size = Vector2(126, 8)
+	fbar.custom_minimum_size = Vector2(148, 8)
 	fbar.show_percentage = false
 	fbar.max_value = 1
 	fbar.value = 0
@@ -1803,6 +1900,10 @@ func _build_hud() -> void:
 	fbar.add_theme_stylebox_override("fill", ffg)
 	rem_box.add_child(fbar)
 	hud_nodes.floor_bar = fbar
+	var challenge_lab := _mk_label("", 13, Color(1, 0.86, 0.45))
+	challenge_lab.visible = false
+	rem_box.add_child(challenge_lab)
+	hud_nodes.challenge = challenge_lab
 
 	row.add_child(VSeparator.new())
 
@@ -1930,12 +2031,14 @@ func _update_hud() -> void:
 	if hud_nodes.dots:
 		hud_nodes.dots.visible = false
 	_layout_pause_button()
-	if player.is_empty() or state == State.HOME or state == State.DECK or state == State.UPGRADE:
+	if player.is_empty() or state == State.HOME or state == State.DECK or state == State.UPGRADE or state == State.CHALLENGE:
 		hud_nodes.floor.text = ""
 		hud_nodes.remain.text = "剩余怪物：—"
 		hud_nodes.hp.text = "生命：—"
 		hud_nodes.hp_bar.value = 0
 		hud_nodes.floor_bar.value = 0
+		if hud_nodes.has("challenge"):
+			hud_nodes.challenge.visible = false
 		_update_buff_chips()
 		return
 	hud_nodes.floor.text = ""
@@ -1943,6 +2046,7 @@ func _update_hud() -> void:
 	hud_nodes.remain.text = "剩余怪物：%d / %d" % [rem, total_this_floor]
 	hud_nodes.floor_bar.max_value = max(1, total_this_floor)
 	hud_nodes.floor_bar.value = max(0, total_this_floor - rem)
+	_update_challenge_hud()
 	var temp_hp := float(player.get("temp_hp", 0.0))
 	if temp_hp > 0.0:
 		hud_nodes.hp.text = "生命：%d / %d  +%d" % [maxi(0, int(ceil(player.hp))), int(round(player.max_hp)), int(round(temp_hp))]
@@ -1958,6 +2062,33 @@ func _update_hud() -> void:
 		hud_nodes.hp_bar.add_theme_stylebox_override("fill", hud_nodes.hp_fill_low if low else hud_nodes.hp_fill_normal)
 		hud_nodes.hp.add_theme_color_override("font_color", Color(1, 0.6, 0.35) if low else Color(0.95, 0.93, 0.9))
 	_update_buff_chips()
+
+func _update_challenge_hud() -> void:
+	if not hud_nodes.has("challenge"):
+		return
+	var lab: Label = hud_nodes.challenge
+	if state != State.PLAYING or (not challenge_time_on and not challenge_hp_on):
+		lab.visible = false
+		lab.text = ""
+		return
+	var parts: Array = []
+	var failed := false
+	if challenge_time_on:
+		if challenge_timeout:
+			parts.append("超时")
+			failed = true
+		else:
+			var left := maxf(0.0, float(ConfigDB.settings.get("rewardTimeLimit", 30)) - floor_time)
+			parts.append("限时 %d秒" % int(ceil(left)))
+	if challenge_hp_on:
+		if challenge_hurt:
+			parts.append("受伤")
+			failed = true
+		else:
+			parts.append("无伤")
+	lab.text = "  ".join(parts)
+	lab.visible = true
+	lab.add_theme_color_override("font_color", Color(1, 0.45, 0.38) if failed else Color(1, 0.86, 0.45))
 
 func _hud_card_list() -> Array:
 	var list: Array = []
@@ -2358,6 +2489,11 @@ func _leave_combat_view() -> void:
 	banner = {}
 	picked_upgrades.clear()
 	current_choices.clear()
+	floor_spawns.clear()
+	_hide_challenge_screen()
+	_reset_challenge_flags()
+	reward_this_floor = false
+	reward_picks_left = 0
 	_buff_signature = ""
 	floor_index = 0
 
@@ -3501,6 +3637,143 @@ func _hide_pick_screen() -> void:
 	if pick_root != null:
 		pick_root.visible = false
 
+func _reset_challenge_flags() -> void:
+	challenge_time = false
+	challenge_nodamage = false
+	challenge_time_on = false
+	challenge_hp_on = false
+	challenge_hurt = false
+	challenge_timeout = false
+
+func _update_challenge_timeout() -> void:
+	if not challenge_time_on or challenge_timeout:
+		return
+	if floor_time > float(ConfigDB.settings.get("rewardTimeLimit", 30)):
+		challenge_timeout = true
+
+func _challenge_reward_count() -> int:
+	if not reward_this_floor:
+		return 0
+	var time_ok := (not challenge_time_on) or ((not challenge_timeout) and floor_time <= float(ConfigDB.settings.get("rewardTimeLimit", 30)))
+	var hp_ok := (not challenge_hp_on) or (not challenge_hurt)
+	return RewardRulesLib.reward_count(challenge_time_on, challenge_hp_on, time_ok, hp_ok)
+
+func _begin_reward_pick() -> void:
+	state = State.UPGRADE
+	pending_pick = -1
+	rest_bought = false
+	upgrade_notice = ""
+	upgrade_boss_mul = 1.0
+	current_choices = pick_reward_choices()
+	_present_upgrade()
+	Sfx.play("floor_clear")
+
+func _hide_challenge_screen() -> void:
+	if challenge_root != null:
+		challenge_root.visible = false
+
+func _present_challenge() -> void:
+	state = State.CHALLENGE
+	_reset_joystick()
+	_hide_pick_screen()
+	_close_pause()
+	_hide_overlay()
+	var hud_bar := get_node_or_null("HUD/HudBar")
+	if hud_bar:
+		hud_bar.visible = false
+	var hud: CanvasLayer = get_node("HUD")
+	if challenge_root == null:
+		challenge_root = Control.new()
+		challenge_root.name = "ChallengeScreen"
+		challenge_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+		challenge_root.mouse_filter = Control.MOUSE_FILTER_STOP
+		challenge_root.z_index = 46
+		hud.add_child(challenge_root)
+	for c in challenge_root.get_children():
+		challenge_root.remove_child(c)
+		c.queue_free()
+	challenge_root.visible = true
+	var portrait := _window_is_portrait()
+	var bg := ColorRect.new()
+	bg.color = Color(0.94, 0.91, 0.86)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	challenge_root.add_child(bg)
+	var host := CenterContainer.new()
+	host.set_anchors_preset(Control.PRESET_FULL_RECT)
+	challenge_root.add_child(host)
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(minf(560.0, _view_size().x - 32.0), 0)
+	card.add_theme_stylebox_override("panel", _flat_choice_style(Color(0.98, 0.96, 0.92), Color(0.55, 0.4, 0.18)))
+	host.add_child(card)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 16 if portrait else 12)
+	card.add_child(box)
+	var title := _mk_label("奖励关", 40 if portrait else 32, Color(0.45, 0.28, 0.08))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(title)
+	var hint := _mk_label("可以选择挑战，也可以直接开始。", 22 if portrait else 16, Color(0.35, 0.28, 0.22))
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(hint)
+	box.add_child(_challenge_toggle("30秒通关", challenge_time, true))
+	box.add_child(_challenge_toggle("无伤通关", challenge_nodamage, false))
+	var start := Button.new()
+	start.text = "开始"
+	start.custom_minimum_size = Vector2(0, 72 if portrait else 56)
+	start.focus_mode = Control.FOCUS_NONE
+	start.add_theme_font_size_override("font_size", 28 if portrait else 22)
+	start.add_theme_color_override("font_color", Color(0.16, 0.1, 0.06))
+	start.add_theme_color_override("font_hover_color", Color(0.16, 0.1, 0.06))
+	start.add_theme_color_override("font_pressed_color", Color(0.16, 0.1, 0.06))
+	start.add_theme_stylebox_override("normal", _flat_choice_style(Color(0.98, 0.84, 0.38), Color(0.55, 0.36, 0.08)))
+	start.add_theme_stylebox_override("hover", _flat_choice_style(Color(1, 0.9, 0.5), Color(0.55, 0.36, 0.08)))
+	start.add_theme_stylebox_override("pressed", _flat_choice_style(Color(0.9, 0.7, 0.25), Color(0.55, 0.36, 0.08)))
+	start.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	start.pressed.connect(confirm_challenge)
+	box.add_child(start)
+	_apply_stretch_for_state()
+
+func _challenge_toggle(text: String, on: bool, is_time: bool) -> Button:
+	var portrait := _window_is_portrait()
+	var btn := Button.new()
+	btn.text = ("已选  " if on else "未选  ") + text
+	btn.custom_minimum_size = Vector2(0, 64 if portrait else 52)
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.add_theme_font_size_override("font_size", 26 if portrait else 20)
+	var bg := Color(0.86, 0.94, 0.78) if on else Color(0.96, 0.94, 0.9)
+	var border := Color(0.28, 0.5, 0.22) if on else Color(0.55, 0.48, 0.4)
+	btn.add_theme_color_override("font_color", Color(0.16, 0.1, 0.06))
+	btn.add_theme_color_override("font_hover_color", Color(0.16, 0.1, 0.06))
+	btn.add_theme_color_override("font_pressed_color", Color(0.16, 0.1, 0.06))
+	btn.add_theme_stylebox_override("normal", _flat_choice_style(bg, border))
+	btn.add_theme_stylebox_override("hover", _flat_choice_style(bg.lightened(0.04), border))
+	btn.add_theme_stylebox_override("pressed", _flat_choice_style(bg.darkened(0.04), border))
+	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	btn.pressed.connect(func(): _toggle_challenge(is_time))
+	return btn
+
+func _toggle_challenge(is_time: bool) -> void:
+	if state != State.CHALLENGE:
+		return
+	if is_time:
+		challenge_time = not challenge_time
+	else:
+		challenge_nodamage = not challenge_nodamage
+	Sfx.play("ui_click")
+	_present_challenge()
+
+func confirm_challenge() -> void:
+	if state != State.CHALLENGE:
+		return
+	challenge_time_on = challenge_time
+	challenge_hp_on = challenge_nodamage
+	challenge_hurt = false
+	challenge_timeout = false
+	Sfx.play("ui_click")
+	_hide_challenge_screen()
+	start_floor(floor_index)
+
 func _open_pause() -> void:
 	if state != State.PLAYING:
 		return
@@ -3650,7 +3923,7 @@ func _present_upgrade() -> void:
 	core.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(core)
 	var next_btn := Button.new()
-	next_btn.text = "下一层"
+	next_btn.text = "继续" if reward_picks_left > 1 else "下一层"
 	next_btn.custom_minimum_size = Vector2(220 if not portrait else 280, 76 if portrait else 58)
 	next_btn.focus_mode = Control.FOCUS_NONE
 	next_btn.add_theme_font_size_override("font_size", 30 if portrait else 22)
@@ -3663,7 +3936,12 @@ func _present_upgrade() -> void:
 	next_btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	next_btn.pressed.connect(confirm_next_floor)
 	top.add_child(next_btn)
-	var hint_text := upgrade_notice if upgrade_notice != "" else "点一张卡，再点下一层。不选也可以进入下一层。"
+	var default_hint := "点一张卡，再点下一层。不选也可以进入下一层。"
+	if reward_pick_total > 0:
+		default_hint = "挑战奖励 %d / %d。点一张卡，再点继续。" % [reward_pick_index, reward_pick_total]
+		if reward_picks_left <= 1:
+			default_hint = "挑战奖励 %d / %d。点一张卡，再点下一层。" % [reward_pick_index, reward_pick_total]
+	var hint_text := upgrade_notice if upgrade_notice != "" else default_hint
 	var notice := _mk_label(hint_text, 22 if portrait else 16, Color(0.62, 0.16, 0.12) if upgrade_notice != "" else Color(0.35, 0.28, 0.22))
 	notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	outer.add_child(notice)
@@ -3676,12 +3954,23 @@ func _present_upgrade() -> void:
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 18 if portrait else 14)
 	scroll.add_child(body)
-	var cards := HBoxContainer.new()
-	cards.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cards.add_theme_constant_override("separation", 10 if portrait else 12)
-	body.add_child(cards)
-	for i in range(current_choices.size()):
-		cards.add_child(_offer_column(i))
+	var many := current_choices.size() >= 5
+	if many and portrait:
+		var grid_cards := GridContainer.new()
+		grid_cards.columns = 2
+		grid_cards.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		grid_cards.add_theme_constant_override("h_separation", 10)
+		grid_cards.add_theme_constant_override("v_separation", 10)
+		body.add_child(grid_cards)
+		for i in range(current_choices.size()):
+			grid_cards.add_child(_offer_column(i))
+	else:
+		var cards := HBoxContainer.new()
+		cards.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cards.add_theme_constant_override("separation", 8 if many else (10 if portrait else 12))
+		body.add_child(cards)
+		for i in range(current_choices.size()):
+			cards.add_child(_offer_column(i))
 	if bool(ConfigDB.floors[floor_index].get("isBoss", false)):
 		body.add_child(_rest_card())
 	var slot_cap := _mk_label("卡槽", 24 if portrait else 18, Color(0.25, 0.28, 0.4))
@@ -3701,11 +3990,14 @@ func _offer_column(i: int) -> Control:
 	var u: Dictionary = current_choices[i]
 	var selected: bool = pending_pick == i
 	var portrait := _window_is_portrait()
+	var compact := current_choices.size() >= 5
 	var col := VBoxContainer.new()
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.add_theme_constant_override("separation", 8)
 	var btn := Button.new()
-	var base_h := 132.0 if portrait else 156.0
+	var base_h := 148.0 if compact else (132.0 if portrait else 156.0)
+	if compact and portrait:
+		base_h = 168.0
 	btn.custom_minimum_size = Vector2(0, base_h)
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn.focus_mode = Control.FOCUS_NONE
@@ -3729,7 +4021,7 @@ func _offer_column(i: int) -> Control:
 	btn.add_child(row)
 	var icon := TextureRect.new()
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	icon.custom_minimum_size = Vector2(36, 36) if portrait else Vector2(44, 44)
+	icon.custom_minimum_size = Vector2(32, 32) if compact else (Vector2(36, 36) if portrait else Vector2(44, 44))
 	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -3744,7 +4036,7 @@ func _offer_column(i: int) -> Control:
 	texts.add_theme_constant_override("separation", 6)
 	row.add_child(texts)
 	var face := _card_face(u, selected)
-	var name_l := _mk_label(str(face.title), 18 if portrait else 20, Color(0.12, 0.08, 0.06))
+	var name_l := _mk_label(str(face.title), 16 if compact else (18 if portrait else 20), Color(0.12, 0.08, 0.06))
 	name_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	texts.add_child(name_l)
 	var desc_l := RichTextLabel.new()
@@ -3752,7 +4044,7 @@ func _offer_column(i: int) -> Control:
 	desc_l.fit_content = true
 	desc_l.scroll_active = false
 	desc_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	desc_l.add_theme_font_size_override("normal_font_size", 14 if portrait else 15)
+	desc_l.add_theme_font_size_override("normal_font_size", 13 if compact else (14 if portrait else 15))
 	desc_l.add_theme_color_override("default_color", Color(0.28, 0.22, 0.16))
 	desc_l.text = str(face.body)
 	desc_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -3884,7 +4176,7 @@ func _card_body(id: String, level: int, green: bool, fallback: String) -> String
 		var rads := [250, 310, 370]
 		var idx := clampi(level - 1, 0, 2)
 		var dur := _num_text(durs[idx])
-		return "冷却%s秒，冲撞%s秒，结束弹开%s" % [_gnum(str(cds[idx]), green), _gnum(dur, green), _gnum(str(rads[idx]), green)]
+		return "冷却%s秒，冲撞%s秒，结束撞击弹开%s" % [_gnum(str(cds[idx]), green), _gnum(dur, green), _gnum(str(rads[idx]), green)]
 	if id == "blast":
 		return "命中后爆炸，波及附近敌人"
 	if id == "cycle":
@@ -3892,7 +4184,7 @@ func _card_body(id: String, level: int, green: bool, fallback: String) -> String
 		var pct: int = pcts[clampi(level - 1, 0, 2)]
 		return "所有冷却缩短%s" % _gnum("%d%%" % pct, green)
 	if id == "flow":
-		return "敌人变慢，冷却20秒"
+		return "敌人变慢，伤害提高，攻击加快"
 	if id == "fate":
 		return "濒死消耗10核心，暂停后复活"
 	return fallback
@@ -4046,7 +4338,7 @@ func _check_debug_args() -> void:
 			var n := int(arg.get_slice("=", 1))
 			if player.is_empty():
 				start_run()
-			start_floor(clampi(n - 1, 0, ConfigDB.floors.size() - 1))
+			prepare_floor(clampi(n - 1, 0, ConfigDB.floors.size() - 1))
 
 func get_debug_state() -> Dictionary:
 	var state_name := "UNKNOWN"
@@ -4056,6 +4348,7 @@ func get_debug_state() -> Dictionary:
 		State.COLLECTION: state_name = "COLLECTION"
 		State.PLAYING: state_name = "PLAYING"
 		State.UPGRADE: state_name = "UPGRADE"
+		State.CHALLENGE: state_name = "CHALLENGE"
 		State.GAMEOVER: state_name = "GAMEOVER"
 		State.VICTORY: state_name = "VICTORY"
 	var deck_ids: Array = []
@@ -4162,7 +4455,10 @@ func _autoplay_event_shots() -> void:
 
 func _update_autoplay(dt: float) -> void:
 	autoplay_timer += dt
-	if state == State.UPGRADE and autoplay_timer > 1.2:
+	if state == State.CHALLENGE and autoplay_timer > 0.8:
+		confirm_challenge()
+		autoplay_timer = 0.0
+	elif state == State.UPGRADE and autoplay_timer > 1.2:
 		pending_pick = -1
 		if not current_choices.is_empty():
 			var offer: Dictionary = current_choices[0]

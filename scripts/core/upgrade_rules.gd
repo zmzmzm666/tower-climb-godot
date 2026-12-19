@@ -131,6 +131,31 @@ static func weighted_sample(cards: Array, count: int, rolls: Array = []) -> Arra
 		pool.remove_at(idx)
 	return out
 
+## 五选一：前三张按普通权重，后两张只从效果卡抽取。
+static func reward_sample(cards: Array, normal_count: int, effect_count: int, rolls: Array = []) -> Array:
+	var normal_pool: Array = []
+	for c in cards:
+		if float(c.get("weight", 1.0)) > 0.0:
+			normal_pool.append(c)
+	var picked: Array = weighted_sample(normal_pool, normal_count, rolls)
+	var banned := {}
+	for c in picked:
+		banned[str(c.get("id", ""))] = true
+	var effect_pool: Array = []
+	for c in cards:
+		if str(c.get("cardType", "")) != "effect":
+			continue
+		if float(c.get("weight", 1.0)) <= 0.0:
+			continue
+		if banned.has(str(c.get("id", ""))):
+			continue
+		effect_pool.append(c)
+	var effect_rolls: Array = []
+	if rolls.size() > normal_count:
+		effect_rolls = rolls.slice(normal_count)
+	picked.append_array(weighted_sample(effect_pool, effect_count, effect_rolls))
+	return picked
+
 static func move_gain(_current_speed: float, card: Dictionary) -> float:
 	return float(card.get("value", 0.0))
 

@@ -21,5 +21,16 @@
   "lowHpRatio": 0.3,
   "showEnemyLabels": true,
   "showSpawnMarkers": true,
-  "floorBannerTime": 2.4
+  "floorBannerTime": 2.4,
+  "rewardChance": 0.2,
+  "rewardPityChance": 0.5,
+  "rewardPityMisses": 4,
+  "rewardTimeLimit": 30,
+  "rewardCores": 3,
+  "rewardPickCount": 5,
+  "rewardEffectSlots": 2,
+  "monsterFloatRatio": 0.35,
+  "monsterNewTypeCapRatio": 0.35,
+  "monsterCountTolerance": 0.12,
+  "monsterHpTolerance": 0.08
 }
