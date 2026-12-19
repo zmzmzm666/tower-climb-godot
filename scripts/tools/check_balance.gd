@@ -244,11 +244,15 @@ func _check_v030_rules() -> void:
 	_expect(five.size() == 5, "奖励五选一有 5 张")
 	_expect(str(five[3].cardType) == "effect" and str(five[4].cardType) == "effect", "第 4、第 5 张只出效果卡")
 
+	var expected_combos: Array = [20, 73, 9, 166, 313, 160, 177, 279, 65, 441, 761, 135, 825, 1225, 285]
 	var saw_other := false
+	var floor1_tank := false
+	var floor3_tank := false
 	for floor_i in ConfigDB.floors.size():
 		var floor: Dictionary = ConfigDB.floors[floor_i]
 		var combos: Array = FloorRulesLib.valid_combos(floor, ConfigDB.enemies, ConfigDB.settings)
-		_expect(combos.size() > 0, "第 %d 层有可用怪物组合" % (floor_i + 1))
+		print("FLOOR_COMBOS %d %d" % [floor_i + 1, combos.size()])
+		_expect(combos.size() == int(expected_combos[floor_i]), "第 %d 层组合数应为 %d，实际 %d" % [floor_i + 1, int(expected_combos[floor_i]), combos.size()])
 		var base: Dictionary = FloorRulesLib.baseline_counts(floor)
 		for combo in combos:
 			var counts: Dictionary = combo
@@ -257,12 +261,19 @@ func _check_v030_rules() -> void:
 			_expect(FloorRulesLib.within_tolerance(floor, counts, ConfigDB.enemies, ConfigDB.settings), "第 %d 层组合落在容差内" % (floor_i + 1))
 			if floor_i == 0 and (int(counts.runner) > 0 or int(counts.tank) > 0 or int(counts.ranged) > 0):
 				saw_other = true
+			if int(counts.tank) > 0:
+				if floor_i == 0:
+					floor1_tank = true
+				elif floor_i == 2:
+					floor3_tank = true
 		var rolled: Array = FloorRulesLib.roll_spawns(floor, ConfigDB.enemies, ConfigDB.settings, 0)
 		var rolled_counts := {"grunt": 0, "runner": 0, "tank": 0, "ranged": 0, "boss": 0, "boss_ranged": 0}
 		for s in rolled:
 			rolled_counts[str(s.type)] = int(s.count)
 		_expect(int(rolled_counts.boss) == int(base.boss) and int(rolled_counts.boss_ranged) == int(base.boss_ranged), "第 %d 层 Boss 数量不变" % (floor_i + 1))
 	_expect(saw_other, "第 1 层可以出现其他小怪")
+	_expect(floor1_tank, "第 1 层可以出现重甲怪")
+	_expect(floor3_tank, "第 3 层可以出现重甲怪")
 
 func _check_game(game) -> void:
 	game.reward_debug = 0

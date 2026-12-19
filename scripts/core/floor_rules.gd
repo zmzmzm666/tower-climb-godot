@@ -26,16 +26,20 @@ static func small_base_hp(counts: Dictionary, enemies: Dictionary) -> float:
 		hp += float(counts.get(kind, 0)) * float(base.get("hp", 0.0))
 	return hp
 
+static func rounded_delta(value: float) -> int:
+	return maxi(1, roundi(value))
+
 static func existing_range(base_count: int, float_ratio: float) -> Vector2i:
-	var span := maxf(1.0, float(base_count) * float_ratio)
-	var lo := maxi(1, int(ceil(float(base_count) - span)))
-	var hi := int(floor(float(base_count) + span))
-	if hi < lo:
-		hi = lo
+	var delta := rounded_delta(float(base_count) * float_ratio)
+	var lo := maxi(1, base_count - delta)
+	var hi := base_count + delta
 	return Vector2i(lo, hi)
 
 static func new_type_max(baseline_total: int, cap_ratio: float) -> int:
-	return maxi(0, int(floor(float(baseline_total) * cap_ratio)))
+	return rounded_delta(float(baseline_total) * cap_ratio)
+
+static func total_delta(baseline_total: int, count_tol: float) -> int:
+	return rounded_delta(float(baseline_total) * count_tol)
 
 static func valid_combos(floor: Dictionary, enemies: Dictionary, settings: Dictionary) -> Array:
 	var base := baseline_counts(floor)
@@ -61,7 +65,7 @@ static func valid_combos(floor: Dictionary, enemies: Dictionary, settings: Dicti
 				for ranged in range(ranges[3].x, ranges[3].y + 1):
 					var counts := {"grunt": grunt, "runner": runner, "tank": tank, "ranged": ranged}
 					var total := small_total(counts)
-					if absf(float(total - base_total)) > float(base_total) * count_tol + 0.0001:
+					if absi(total - base_total) > total_delta(base_total, count_tol):
 						continue
 					var hp := small_base_hp(counts, enemies)
 					if absf(hp - base_hp) > base_hp * hp_tol + 0.0001:
@@ -118,7 +122,7 @@ static func within_tolerance(floor: Dictionary, counts: Dictionary, enemies: Dic
 		elif n < 0 or n > new_type_max(base_total, new_cap):
 			return false
 	var total := small_total(counts)
-	if absf(float(total - base_total)) > float(base_total) * count_tol + 0.0001:
+	if absi(total - base_total) > total_delta(base_total, count_tol):
 		return false
 	var hp := small_base_hp(counts, enemies)
 	if absf(hp - base_hp) > base_hp * hp_tol + 0.0001:
