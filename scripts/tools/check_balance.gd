@@ -100,7 +100,7 @@ func _check_config() -> void:
 	_expect(_near(float(by_id.charge.endRadius[0]), 250.0) and _near(float(by_id.charge.endRadius[2]), 370.0), "冲撞弹开半径")
 	_expect(_near(float(by_id.charge.speedSub), 100.0) and _near(float(by_id.charge.minSpeed), 100.0) and _near(float(by_id.charge.hitDamageRatio), 0.6), "冲撞击杀失败时的伤害和初速度")
 	_expect(_near(float(by_id.charge.knockDistance), 150.0), "冲撞结束把敌人推开 150")
-	_expect(int(by_id.blast.weight) == 2 and int(by_id.blast.maxStacks) == 1 and _near(float(by_id.blast.radius), 40.0) and _near(float(by_id.blast.ratio), 0.35), "子弹爆破")
+	_expect(int(by_id.blast.weight) == 2 and int(by_id.blast.maxStacks) == 1 and _near(float(by_id.blast.radius), 100.0) and _near(float(by_id.blast.ratio), 0.35), "子弹爆破")
 	_expect(int(by_id.cycle.weight) == 2 and int(by_id.cycle.maxStacks) == 3 and _near(float(by_id.cycle.ratios[2]), 0.45), "循环三级缩短 45%")
 	_expect(int(by_id.flow.weight) == 2 and _near(float(by_id.flow.cooldown), 20.0) and _near(float(by_id.flow.slow), 0.2) and _near(float(by_id.flow.baseDuration), 1.5) and _near(float(by_id.flow.perMove), 0.5), "心流时刻")
 	_expect(_near(float(by_id.flow.damageMul), 1.3) and _near(float(by_id.flow.intervalDiv), 1.5), "心流时刻伤害和攻击间隔")
@@ -300,6 +300,11 @@ func _check_game(game) -> void:
 	var rb: Dictionary = game.enemies[game.enemies.size() - 1]
 	_expect(bool(rb.is_boss) and str(rb.slam_cfg.aim) == "player", "第 9 层刷出远程守卫")
 	_expect(_near(float(rb.hp), 420.0 * 1.7), "远程守卫吃该层生命倍率")
+	_expect(_near(float(rb.slam.timer), 4.5), "魔眼出现后先读完一次完整冷却")
+	game.floor_index = 2
+	game._spawn_enemy("boss", Vector2(520, 520))
+	var melee_boss: Dictionary = game.enemies[game.enemies.size() - 1]
+	_expect(_near(float(melee_boss.slam.timer), 1.75), "塔守卫开场仍是半段冷却")
 
 	game.projectiles = [{"pos": Vector2(10, 400), "vel": Vector2(-200, 0), "radius": 5, "damage": 12, "life": 2.0, "team": "player", "hit_ids": {}, "bounces_left": 0, "max_bounces": 0, "armed": false, "pierce": false, "splits_left": 0, "has_split": false, "retain": 0.7, "falloff": 0.3, "split_basis": 12.0}]
 	game._update_projectiles(0.05)
@@ -352,6 +357,7 @@ func _check_game(game) -> void:
 	game._update_playing(3.2)
 	_expect(_near(float(game.player.hp), 10.0) and _near(float(game.player.temp_hp), 200.0), "暂停结束后以 10 点生命和 200 临时生命复活")
 	_check_v030_game(game)
+	_check_v040_game(game)
 
 func _check_v030_game(game) -> void:
 	game.reward_debug = 0
@@ -443,6 +449,128 @@ func _check_reward_payout(game, pick_time: bool, pick_hp: bool, hurt: bool, time
 			game.confirm_next_floor()
 			_expect(game.state == GameScript.State.UPGRADE and game.current_choices.size() == 5, "两份奖励会连续两次五选一")
 			_expect(int(game.reward_pick_index) == 2, "第二次五选一")
+
+func _check_v040_game(game) -> void:
+	game.fire_mode = "auto"
+	game.fire_trigger = "hold"
+	game.reward_debug = 0
+	game.start_run()
+	if game.state == GameScript.State.CHALLENGE:
+		game.confirm_challenge()
+	game.apply_upgrade(game._upgrade_by_id("blast"))
+	game.enemies.clear()
+	game.projectiles.clear()
+	game.effects.clear()
+	game.player.pos = Vector2(400, 400)
+	game._spawn_enemy("grunt", Vector2(400, 400))
+	game._spawn_enemy("grunt", Vector2(470, 400))
+	game._spawn_enemy("grunt", Vector2(560, 400))
+	var hit: Dictionary = game.enemies[0]
+	var near: Dictionary = game.enemies[1]
+	var far: Dictionary = game.enemies[2]
+	hit.hp = 40.0
+	near.hp = 40.0
+	far.hp = 40.0
+	var near_before := float(near.hp)
+	var far_before := float(far.hp)
+	var bullet := {"pos": Vector2(400, 400), "damage": 12.0, "from_blast": false}
+	game._try_blast(bullet, hit, 12.0)
+	_expect(float(near.hp) < near_before, "爆破半径 100 能打到旁边的敌人")
+	_expect(_near(float(far.hp), far_before), "爆破打不到半径外的敌人")
+	var blast_ring := false
+	for fx in game.effects:
+		if str(fx.get("type", "")) == "ring" and _near(float(fx.get("radius", 0.0)), 100.0):
+			blast_ring = true
+	_expect(blast_ring, "爆炸表现半径与实际半径一致")
+
+	game.start_run()
+	if game.state == GameScript.State.CHALLENGE:
+		game.confirm_challenge()
+	game.apply_upgrade(game._upgrade_by_id("bounce"))
+	_expect(Rules.exclusive_conflict_id(game.player, game._upgrade_by_id("pierce")) == "bounce", "穿射冲突指向弹射")
+	game.state = GameScript.State.UPGRADE
+	game.current_choices = [game._upgrade_by_id("pierce"), game._upgrade_by_id("atk_boost"), game._upgrade_by_id("hp_boost")]
+	game.pending_pick = -1
+	game._present_upgrade()
+	_expect(game.choice_buttons[0].disabled, "互斥卡不可选择")
+	_expect(not game.choose_upgrade(0), "互斥卡点选无效")
+	game.player.cores = 3
+	game.discard_slot_at(game.player.slots.size() - 1)
+	_expect(not game.choice_buttons[0].disabled, "丢掉冲突卡后恢复可选")
+	_expect(game.choose_upgrade(0), "恢复后可以选穿射")
+
+	game.start_run()
+	if game.state == GameScript.State.CHALLENGE:
+		game.confirm_challenge()
+	game.apply_upgrade(game._upgrade_by_id("charge"))
+	game.apply_upgrade(game._upgrade_by_id("flow"))
+	game.state = GameScript.State.UPGRADE
+	game.bind_skill("charge", "shift")
+	game.bind_skill("flow", "shift")
+	_expect(str(game.skill_binds.charge) == "auto" and str(game.skill_binds.flow) == "shift", "同一按键只能绑一张，原卡改回自动")
+	game.bind_skill("charge", "space")
+	_expect(str(game.skill_binds.charge) == "space" and str(game.skill_binds.flow) == "shift", "可以分别绑定空格和 Shift")
+	game.player.charge_cd = 0.0
+	game.player.flow_cd = 0.0
+	game.state = GameScript.State.PLAYING
+	game._try_bound_skills(KEY_SPACE)
+	_expect(float(game.player.charge_t) > 0.0, "绑定空格后按键释放横冲直撞")
+	game.player.charge_t = 0.0
+	game.player.flow_cd = 4.0
+	game._try_bound_skills(KEY_SHIFT)
+	_expect(float(game.player.flow_t) <= 0.0, "冷却未完成时按键不释放心流")
+	game.player.cores = 2
+	game.state = GameScript.State.UPGRADE
+	var flow_slot := -1
+	for i in game.player.slots.size():
+		if str(game.player.slots[i].id) == "flow":
+			flow_slot = i
+	game.discard_slot_at(flow_slot)
+	_expect(str(game.skill_binds.flow) == "auto", "丢弃后解除绑定")
+	game.start_run()
+	_expect(str(game.skill_binds.charge) == "auto" and str(game.skill_binds.flow) == "auto", "新开一局重置绑定")
+
+	game.fire_mode = "manual"
+	game.autoplay = false
+	game.debug_aim_angle = PI * 0.5
+	game.debug_force_fire = true
+	game.projectiles.clear()
+	game.enemies.clear()
+	game.player.attack_timer = 0.0
+	game.state = GameScript.State.PLAYING
+	game._try_player_attack()
+	_expect(game.projectiles.size() == 1, "手动开火会射出子弹")
+	var shot: Dictionary = game.projectiles[0]
+	var vel: Vector2 = shot.vel
+	_expect(absf(vel.angle() - PI * 0.5) < 0.05, "手动开火子弹朝瞄准方向直线飞行")
+	game.debug_force_fire = false
+	game.fire_mode = "auto"
+	game.debug_aim_angle = null
+
+	game.apply_upgrade(game._upgrade_by_id("atk_boost"))
+	game.apply_upgrade(game._upgrade_by_id("hp_boost"))
+	game.player.cores = 2
+	game.state = GameScript.State.UPGRADE
+	game.discard_slot_at(0)
+	var held: Array = game._held_settlement_cards()
+	var held_ids: Array = []
+	for card in held:
+		held_ids.append(str(card.id))
+	_expect(held_ids.has("hp_boost") and not held_ids.has("atk_boost"), "结算只保留仍持有的卡")
+	game.state = GameScript.State.GAMEOVER
+	game._show_end(false)
+	held = game._held_settlement_cards()
+	held_ids.clear()
+	for card in held:
+		held_ids.append(str(card.id))
+	_expect(held_ids.has("hp_boost") and not held_ids.has("atk_boost"), "失败结算也不显示已丢弃的卡")
+	game.state = GameScript.State.VICTORY
+	game._show_end(true)
+	held = game._held_settlement_cards()
+	held_ids.clear()
+	for card in held:
+		held_ids.append(str(card.id))
+	_expect(held_ids.has("hp_boost") and not held_ids.has("atk_boost"), "通关结算也不显示已丢弃的卡")
 
 func _fresh() -> Dictionary:
 	return {
