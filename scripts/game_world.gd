@@ -252,6 +252,10 @@ func _input(event: InputEvent) -> void:
 				_reset_joystick()
 				get_viewport().set_input_as_handled()
 		elif _using_manual_fire():
+			if _pointer_over_ui_at(mb.position):
+				if not mb.pressed:
+					fire_hold_armed = false
+				return
 			_handle_manual_fire_button(mb.pressed)
 			get_viewport().set_input_as_handled()
 	elif event is InputEventMouseMotion and joy_touch_index == 1000 and (event as InputEventMouseMotion).device == InputEvent.DEVICE_ID_EMULATION:
@@ -4195,9 +4199,9 @@ func _offer_column(i: int, deal_delay: float) -> Control:
 		spacer.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		col.add_child(spacer)
 	var btn := Button.new()
-	var base_h := 520.0 if portrait else 268.0
+	var base_h := 580.0 if portrait else 286.0
 	if compact:
-		base_h = 400.0 if portrait else 292.0
+		base_h = 500.0 if portrait else 336.0
 	btn.custom_minimum_size = Vector2(0, base_h)
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn.focus_mode = Control.FOCUS_NONE
@@ -4234,6 +4238,7 @@ func _offer_column(i: int, deal_delay: float) -> Control:
 	texts.offset_left = 13
 	texts.offset_right = -13
 	texts.offset_top = art.art_height + (18 if portrait else 10)
+	texts.offset_bottom = -12 if portrait else -8
 	texts.add_theme_constant_override("separation", 8 if portrait else 1)
 	var face := _card_face(u, selected)
 	var name_l := _mk_label(str(face.title), 35 if portrait else 21, TowerUI.GOLD if selected else TowerUI.TEXT)
@@ -4360,7 +4365,7 @@ func _card_body(id: String, level: int, green: bool, fallback: String) -> String
 		var cds := [12.0, 10.0, 8.0]
 		var durs := [3.0, 3.5, 4.0]
 		var idx := clampi(level - 1, 0, 2)
-		var dur := _num_text(durs[idx])
+		var dur := _pretty_num(durs[idx])
 		var cd := _pretty_num(_preview_scaled_cd(float(cds[idx])))
 		return "冲撞%s秒，撞杀生命比你低的敌人，否则造成当前生命60%%的伤害，结束时震开周围敌人。冷却%s秒" % [_gnum(dur, green), _gnum(cd, green)]
 	if id == "blast":
@@ -4725,15 +4730,30 @@ func _clear_fire_state() -> void:
 	fire_hold_armed = false
 
 func _pointer_over_ui() -> bool:
+	return _pointer_over_ui_at(get_viewport().get_mouse_position())
+
+func _pointer_over_ui_at(pos: Vector2) -> bool:
+	if pause_btn != null and pause_btn.visible and pause_btn.get_global_rect().grow(4.0).has_point(pos):
+		return true
+	if hud_nodes.has("mute"):
+		var mute: Control = hud_nodes.mute
+		if mute.visible and mute.get_global_rect().grow(4.0).has_point(pos):
+			return true
+	if more_popup != null and more_popup.visible and more_popup.get_global_rect().has_point(pos):
+		return true
 	var hovered := get_viewport().gui_get_hovered_control()
-	return hovered != null
+	if hovered == null:
+		return false
+	if hovered.mouse_filter == Control.MOUSE_FILTER_IGNORE:
+		return false
+	return hovered.get_global_rect().has_point(pos) or hovered == pause_btn
 
 func _handle_manual_fire_button(pressed: bool) -> void:
 	if state != State.PLAYING:
 		_clear_fire_state()
 		return
 	if pressed:
-		if _pointer_over_ui():
+		if _pointer_over_ui_at(get_viewport().get_mouse_position()):
 			return
 		if fire_trigger == "toggle":
 			fire_toggle_on = not fire_toggle_on
@@ -4745,7 +4765,7 @@ func _handle_manual_fire_button(pressed: bool) -> void:
 func _wants_manual_fire() -> bool:
 	if fire_trigger == "toggle":
 		return fire_toggle_on
-	return debug_force_fire or (fire_hold_armed and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT))
+	return debug_force_fire or fire_hold_armed
 
 func _aim_player_at_mouse() -> void:
 	if player.is_empty():

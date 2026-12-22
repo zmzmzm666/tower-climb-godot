@@ -40,17 +40,7 @@ func _run() -> void:
 			for frame in 5:
 				await process_frame
 			_check(game.choice_buttons.size() == count, "卡牌按钮数量异常")
-			for i in game.choice_buttons.size():
-				var btn: Button = game.choice_buttons[i]
-				var card: Dictionary = game.current_choices[i]
-				var face := btn.get_child(0)
-				_check(face.art == load(card.icon), "卡面与配置不符：" + str(card.id))
-				var desc := face.find_children("*", "RichTextLabel", true, false)[0] as RichTextLabel
-				_check(btn.get_global_rect().encloses(desc.get_global_rect()), "描述超出卡面：" + str(card.id))
-				_check(desc.get_content_height() <= desc.size.y + 1, "描述未完整显示：" + str(card.id))
-				if str(card.id) == "charge" or str(card.id) == "flow":
-					var icons := btn.find_children("*", "TextureRect", true, false)
-					_check(icons.size() >= (2 if str(card.id) == "charge" else 1), "效果卡缺少属性图标：" + str(card.id))
+			_check_offer_layout(game, "默认构筑")
 
 	game.current_choices = [game._upgrade_by_id("atk_boost"), game._upgrade_by_id("hp_spec"), game._upgrade_by_id("cycle")]
 	game._present_upgrade()
@@ -116,8 +106,167 @@ func _run() -> void:
 	_check(str(game.skill_binds.charge) == "shift", "待确认的横冲直撞可以先绑定")
 	game.choice_buttons[0].pressed.emit()
 	_check(str(game.skill_binds.charge) == "auto", "取消待确认后未持有的绑定应清掉")
+	await _check_layouts_both_sizes(game)
+	await _check_manual_pause_click(game)
 	for frame in 5:
 		await process_frame
 	if failures == 0:
 		print("CARD UI CHECK OK: ", cards.size(), " cards")
 	quit(0 if failures == 0 else 1)
+
+func _resize_window(size: Vector2i) -> void:
+	DisplayServer.window_set_size(size)
+	root.size = size
+	for _i in 6:
+		await process_frame
+
+func _check_offer_layout(game: Node, tag: String) -> void:
+	_check(game.choice_buttons.size() == game.current_choices.size(), tag + " 卡牌按钮数量异常")
+	var heights := {}
+	for i in game.choice_buttons.size():
+		var btn: Button = game.choice_buttons[i]
+		var card: Dictionary = game.current_choices[i]
+		var face := btn.get_child(0)
+		_check(face.art == load(card.icon), "卡面与配置不符：" + str(card.id))
+		var desc := face.find_children("*", "RichTextLabel", true, false)[0] as RichTextLabel
+		var inner := btn.get_global_rect().grow(-4.0)
+		_check(inner.encloses(desc.get_global_rect()), tag + " 描述超出卡面：" + str(card.id))
+		_check(desc.get_content_height() <= desc.size.y + 1, tag + " 描述未完整显示：" + str(card.id))
+		var icons := btn.find_children("*", "TextureRect", true, false)
+		if str(card.id) == "charge" or str(card.id) == "flow":
+			_check(icons.size() >= (2 if str(card.id) == "charge" else 1), "效果卡缺少属性图标：" + str(card.id))
+		for icon in icons:
+			_check(inner.encloses((icon as Control).get_global_rect()), tag + " 图标超出卡面：" + str(card.id))
+		var row_key := btn.get_parent().get_parent().get_instance_id()
+		if not heights.has(row_key):
+			heights[row_key] = []
+		heights[row_key].append(btn.size.y)
+	for row in heights.values():
+		var first := float(row[0])
+		for h in row:
+			_check(absf(float(h) - first) <= 1.0, tag + " 同一行卡片高度不一致")
+
+func _check_layouts_both_sizes(game: Node) -> void:
+	var effect_ids := ["split", "bounce", "multishot", "pierce", "charge", "blast", "cycle", "flow", "fate"]
+	for size in [Vector2i(960, 600), Vector2i(420, 760)]:
+		await _resize_window(size)
+		game.reward_debug = 0
+		game.start_run()
+		if game.state == game.State.CHALLENGE:
+			game.confirm_challenge()
+		game.apply_upgrade(game._upgrade_by_id("charge"))
+		game.apply_upgrade(game._upgrade_by_id("flow"))
+		game.apply_upgrade(game._upgrade_by_id("cycle"))
+		game.apply_upgrade(game._upgrade_by_id("move_boost"))
+		game.apply_upgrade(game._upgrade_by_id("move_boost"))
+		game.state = game.State.UPGRADE
+		game.floor_index = 5
+		game.pending_pick = -1
+		for count in [3, 5]:
+			var start := 0
+			while start < effect_ids.size():
+				game.current_choices = []
+				for i in count:
+					game.current_choices.append(game._upgrade_by_id(effect_ids[(start + i) % effect_ids.size()]))
+				game._present_upgrade()
+				for frame in 6:
+					await process_frame
+				_check_offer_layout(game, "%dx%d %d选一" % [size.x, size.y, count])
+				start += count
+		var charge_face: Dictionary = game._card_face(game._upgrade_by_id("charge"), false)
+		var charge_plain := str(charge_face.body).replace("[color=#70ffca]", "").replace("[/color]", "")
+		_check(charge_plain.find("3.5秒") >= 0 and charge_plain.find("3.50") < 0, "横冲直撞升级后应显示 3.5秒")
+
+func _push_click(pos: Vector2) -> void:
+	var motion := InputEventMouseMotion.new()
+	motion.position = pos
+	motion.global_position = pos
+	root.push_input(motion)
+	var press := InputEventMouseButton.new()
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.pressed = true
+	press.position = pos
+	press.global_position = pos
+	root.push_input(press)
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.pressed = false
+	release.position = pos
+	release.global_position = pos
+	root.push_input(release)
+
+func _check_manual_pause_click(game: Node) -> void:
+	await _resize_window(Vector2i(960, 600))
+	game.autoplay = false
+	game.fire_mode = "manual"
+	game.fire_trigger = "hold"
+	game.reward_debug = 0
+	game.start_run()
+	if game.state == game.State.CHALLENGE:
+		game.confirm_challenge()
+	game.state = game.State.PLAYING
+	game._layout_pause_button()
+	for frame in 4:
+		await process_frame
+	game.projectiles.clear()
+	var pause_pos: Vector2 = game.pause_btn.get_global_rect().get_center()
+	_push_click(pause_pos)
+	for frame in 4:
+		await process_frame
+	_check(game.state == game.State.PAUSED, "手动模式下点击暂停应生效")
+	_check(game.projectiles.is_empty(), "点击暂停不应开火")
+	game._close_pause()
+	game._layout_pause_button()
+	for frame in 4:
+		await process_frame
+	game.fire_trigger = "toggle"
+	game.fire_toggle_on = false
+	game.projectiles.clear()
+	pause_pos = game.pause_btn.get_global_rect().get_center()
+	_push_click(pause_pos)
+	for frame in 4:
+		await process_frame
+	_check(game.state == game.State.PAUSED, "开关开火模式下点击暂停应生效")
+	_check(game.projectiles.is_empty() and not game.fire_toggle_on, "开关模式下点击暂停不应开火")
+	game._close_pause()
+	var mute: Button = game.hud_nodes.mute
+	var muted_before: bool = root.get_node("Sfx").muted
+	_push_click(mute.get_global_rect().get_center())
+	for frame in 3:
+		await process_frame
+	_check(root.get_node("Sfx").muted != muted_before, "手动模式下点击静音应生效")
+	_check(game.projectiles.is_empty(), "点击静音不应开火")
+	game.fire_trigger = "hold"
+	game.projectiles.clear()
+	game.player.attack_timer = 0.0
+	var ground := Vector2(root.size.x * 0.5, root.size.y * 0.62)
+	var motion := InputEventMouseMotion.new()
+	motion.position = ground
+	motion.global_position = ground
+	root.push_input(motion)
+	var press := InputEventMouseButton.new()
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.pressed = true
+	press.position = ground
+	press.global_position = ground
+	root.push_input(press)
+	game.debug_aim_angle = 0.0
+	game._try_player_attack()
+	_check(game.fire_hold_armed and game.projectiles.size() > 0, "手动按住点空地应能开火")
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.pressed = false
+	release.position = ground
+	release.global_position = ground
+	root.push_input(release)
+	game.projectiles.clear()
+	game.fire_trigger = "toggle"
+	game.fire_toggle_on = false
+	_push_click(ground)
+	game.player.attack_timer = 0.0
+	game._try_player_attack()
+	_check(game.fire_toggle_on and game.projectiles.size() > 0, "手动开关点空地应能开火")
+	game.fire_mode = "auto"
+	game.fire_toggle_on = false
+	game.debug_aim_angle = null
+
