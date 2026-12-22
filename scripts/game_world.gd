@@ -71,8 +71,18 @@ const JOY_KNOB_RADIUS := 52.0
 const JOY_DEADZONE := 0.18
 const JOY_PAD := 26.0
 var pause_btn: Button
+var settings_btn: Button
+var settings_root: Control
 var pick_root: Control
 var pause_root: Control
+const PLAY_SAVE_PATH := "user://play_settings.json"
+var fire_mode: String = "auto"
+var fire_trigger: String = "hold"
+var fire_toggle_on: bool = false
+var fire_hold_armed: bool = false
+var skill_binds: Dictionary = {"charge": "auto", "flow": "auto"}
+var debug_aim_angle = null
+var debug_force_fire: bool = false
 var pending_pick: int = -1
 var rest_bought: bool = false
 var upgrade_notice: String = ""
@@ -160,6 +170,7 @@ func _ready() -> void:
 	_build_extra_box()
 	_build_joystick()
 	_build_pause_button()
+	_load_play_settings()
 	get_viewport().size_changed.connect(_on_viewport_size_changed)
 	# URL / 命令行自动试玩：?autoplay=1 或 -- --autoplay
 	for arg in OS.get_cmdline_user_args():
@@ -232,13 +243,18 @@ func _input(event: InputEvent) -> void:
 		if not emulate and event.device == InputEvent.DEVICE_ID_EMULATION:
 			return
 		var mb := event as InputEventMouseButton
-		if mb.pressed:
-			if joy_touch_index < 0:
-				_begin_float_joy(mb.position, 1000)
-		elif joy_touch_index == 1000:
-			_reset_joystick()
+		var from_touch := mb.device == InputEvent.DEVICE_ID_EMULATION
+		if from_touch:
+			if mb.pressed:
+				if joy_touch_index < 0:
+					_begin_float_joy(mb.position, 1000)
+			elif joy_touch_index == 1000:
+				_reset_joystick()
+				get_viewport().set_input_as_handled()
+		elif _using_manual_fire():
+			_handle_manual_fire_button(mb.pressed)
 			get_viewport().set_input_as_handled()
-	elif event is InputEventMouseMotion and joy_touch_index == 1000:
+	elif event is InputEventMouseMotion and joy_touch_index == 1000 and (event as InputEventMouseMotion).device == InputEvent.DEVICE_ID_EMULATION:
 		var mm := event as InputEventMouseMotion
 		if mm.button_mask & MOUSE_BUTTON_MASK_LEFT:
 			_joy_set_from_pos(mm.position)
@@ -255,12 +271,17 @@ func _unhandled_input(event: InputEvent) -> void:
 			confirm_challenge()
 		elif state == State.PLAYING and (k == KEY_P or k == KEY_ESCAPE):
 			_open_pause()
+		elif state == State.PLAYING and (k == KEY_SHIFT or k == KEY_SPACE):
+			_try_bound_skills(k)
 		elif state == State.PAUSED and (k == KEY_P or k == KEY_ESCAPE or k == KEY_ENTER):
 			_close_pause()
 		elif k == KEY_M:
 			_toggle_mute()
 		elif (k == KEY_ENTER or k == KEY_SPACE or k == KEY_KP_ENTER) and (state == State.HOME or state == State.DECK or state == State.COLLECTION or state == State.GAMEOVER or state == State.VICTORY):
-			_on_primary_pressed()
+			if settings_root != null and settings_root.visible:
+				_close_settings()
+			else:
+				_on_primary_pressed()
 
 # 地图比窗口大。横屏镜头保持原来整屏能看到的那一块世界（缩放 1），跟随角色。
 # 竖屏不再额外拉近，能塞进屏幕的地图尽量都显示。两种朝向都夹在地图内，不露出地图外。
@@ -328,6 +349,11 @@ func _world_to_screen(p: Vector2) -> Vector2:
 	if _cam_follow:
 		return (p - _cam_pos) * _cam_scale + Vector2(0, hud_height)
 	return p + Vector2(0, hud_height)
+
+func _screen_to_world(p: Vector2) -> Vector2:
+	if _cam_follow:
+		return (p - Vector2(0, hud_height)) / maxf(_cam_scale, 0.001) + _cam_pos
+	return p - Vector2(0, hud_height)
 
 func _draw() -> void:
 	# 背景（HUD 后面）
@@ -727,8 +753,11 @@ func _tex(path: String) -> Texture2D:
 	return t
 
 func start_run() -> void:
+	_close_settings()
 	player = _new_player()
 	picked_upgrades.clear()
+	_reset_skill_binds()
+	_clear_fire_state()
 	run_deck = _build_run_deck()
 	floor_index = 0
 	run_time = 0.0
@@ -802,6 +831,8 @@ func start_floor(idx: int) -> void:
 	_hide_pick_screen()
 	_hide_challenge_screen()
 	_close_pause()
+	_clear_fire_state()
+	_drop_unheld_binds()
 	Sfx.play("floor_start")
 	state = State.PLAYING
 	_apply_stretch_for_state()
@@ -1114,9 +1145,10 @@ func _update_player(dt: float) -> void:
 	elif wish.length() > 0.0:
 		var v := wish.normalized()
 		player.pos += v * float(player.move_speed) * dt
-		player.facing = v.angle()
-		if absf(v.x) > 0.05:
-			player.face_left = v.x < 0.0
+		if not _using_manual_fire():
+			player.facing = v.angle()
+			if absf(v.x) > 0.05:
+				player.face_left = v.x < 0.0
 		var lim := _player_move_limits()
 		player.pos.x = clampf(player.pos.x, lim.position.x, lim.end.x)
 		player.pos.y = clampf(player.pos.y, lim.position.y, lim.end.y)
@@ -1124,9 +1156,11 @@ func _update_player(dt: float) -> void:
 		var lim2 := _player_move_limits()
 		player.pos.x = clampf(player.pos.x, lim2.position.x, lim2.end.x)
 		player.pos.y = clampf(player.pos.y, lim2.position.y, lim2.end.y)
-		if _effect_stacks("charge") > 0 and float(player.get("charge_cd", 0.0)) <= 0.0:
+		if _skill_is_auto("charge") and _effect_stacks("charge") > 0 and float(player.get("charge_cd", 0.0)) <= 0.0:
 			_try_start_charge()
-	if _effect_stacks("flow") > 0 and float(player.get("flow_cd", 0.0)) <= 0.0 and float(player.get("flow_t", 0.0)) <= 0.0:
+	if _using_manual_fire() and float(player.get("charge_t", 0.0)) <= 0.0:
+		_aim_player_at_mouse()
+	if _skill_is_auto("flow") and _effect_stacks("flow") > 0 and float(player.get("flow_cd", 0.0)) <= 0.0 and float(player.get("flow_t", 0.0)) <= 0.0:
 		_try_start_flow()
 	if player.hurt_flash > 0.0:
 		player.hurt_flash -= dt
@@ -1139,6 +1173,9 @@ func _update_player(dt: float) -> void:
 		_try_player_attack()
 
 func _try_player_attack() -> void:
+	if _using_manual_fire():
+		_try_manual_attack()
+		return
 	var targets: Array = []
 	for e in enemies:
 		if e.hp <= 0.0:
@@ -1186,6 +1223,39 @@ func _try_player_attack() -> void:
 		player.face_left = cos(face) < 0.0
 	Sfx.play("attack")
 	effects.append({"type": "muzzle", "pos": player.pos + Vector2.from_angle(face) * (float(player.radius) + 8.0), "angle": face, "time": 0.09, "max_time": 0.09})
+
+func _try_manual_attack() -> void:
+	if not _wants_manual_fire():
+		return
+	_aim_player_at_mouse()
+	var n := 1 + _effect_stacks("multishot")
+	var floor_ratio := float(ConfigDB.settings.get("bulletDamageFloor", 0.2))
+	var dmg := UpgradeRulesLib.shot_damage(_outgoing_attack(), n, floor_ratio)
+	var split_n := _effect_stacks("split")
+	var bounce_n := _effect_stacks("bounce")
+	var do_pierce := _effect_stacks("pierce") > 0
+	if do_pierce:
+		bounce_n = 0
+	var retain := 0.7
+	var falloff := 0.3
+	var bounce_card := _upgrade_by_id("bounce")
+	if not bounce_card.is_empty():
+		retain = float(bounce_card.get("retain", 0.7))
+	var pierce_card := _upgrade_by_id("pierce")
+	if not pierce_card.is_empty():
+		falloff = float(pierce_card.get("falloff", 0.3))
+	var speed := float(ConfigDB.player.projectileSpeed)
+	var aim := float(player.facing)
+	for i in n:
+		var side := 0.0
+		if i > 0:
+			var step_n := float((i + 1) / 2)
+			side = 14.0 * step_n if i % 2 == 1 else -14.0 * step_n
+		var offset := Vector2.from_angle(aim + PI * 0.5) * side
+		_spawn_player_bullet(player.pos + offset, aim, speed, dmg, dmg, split_n, bounce_n, do_pierce, retain, falloff)
+	player.attack_timer = _attack_gap()
+	Sfx.play("attack")
+	effects.append({"type": "muzzle", "pos": player.pos + Vector2.from_angle(aim) * (float(player.radius) + 8.0), "angle": aim, "time": 0.09, "max_time": 0.09})
 
 func _spawn_player_bullet(pos: Vector2, aim: float, speed: float, damage: float, split_basis: float, splits_left: int, bounces_left: int, pierce: bool, retain: float, falloff: float) -> void:
 	projectiles.append({
@@ -1271,7 +1341,7 @@ func _spawn_enemy(kind: String, at_pos = null) -> void:
 		"attack_timer": randf() * 0.35,
 		"prefer_distance": float(base.get("preferDistance", 220.0)),
 		"slam_cfg": slam_cfg,
-		"slam": {"phase": "cooldown", "timer": float(slam_cfg.get("cooldown", 3.5)) * 0.5, "x": 0.0, "y": 0.0, "locked": false},
+		"slam": {"phase": "cooldown", "timer": _slam_start_timer(kind, slam_cfg), "x": 0.0, "y": 0.0, "locked": false},
 		"spawn_age": 0.0,
 	}
 	_next_eid += 1
@@ -1486,7 +1556,7 @@ func _try_blast(p: Dictionary, hit: Dictionary, dealt: float) -> void:
 	if _effect_stacks("blast") <= 0 or bool(p.get("from_blast", false)):
 		return
 	var card := _upgrade_by_id("blast")
-	var radius := float(card.get("radius", 40.0))
+	var radius := float(card.get("radius", 100.0))
 	var splash := UpgradeRulesLib.floor_damage(dealt * float(card.get("ratio", 0.35)), _outgoing_attack(), float(ConfigDB.settings.get("bulletDamageFloor", 0.2)))
 	var center: Vector2 = p.pos
 	effects.append({"type": "ring", "pos": center, "radius": radius, "time": 0.28, "max_time": 0.28, "color": Color(1.0, 0.55, 0.15, 0.9)})
@@ -1614,6 +1684,7 @@ func _update_effects(dt: float) -> void:
 	effects = effects.filter(func(fx): return fx.time > 0.0)
 
 func _on_floor_cleared() -> void:
+	_clear_fire_state()
 	var per_floor := int(ConfigDB.settings.get("corePerFloor", 1))
 	var per_boss := int(ConfigDB.settings.get("corePerBoss", 1))
 	var bosses := int(player.get("boss_kills_floor", 0))
@@ -1647,6 +1718,7 @@ func _on_floor_cleared() -> void:
 		call_deferred("_maybe_shot", "02_upgrade", 0.3)
 
 func _on_player_dead() -> void:
+	_clear_fire_state()
 	state = State.GAMEOVER
 	_show_end(false)
 	Sfx.play("gameover")
@@ -1752,10 +1824,14 @@ func choose_upgrade(i: int) -> bool:
 		return false
 	if i < 0 or i >= current_choices.size():
 		return false
+	var card: Dictionary = current_choices[i]
+	if UpgradeRulesLib.exclusive_blocked(player, card):
+		return false
 	if pending_pick == i:
 		pending_pick = -1
 	else:
 		pending_pick = i
+	_drop_unheld_binds()
 	upgrade_notice = ""
 	Sfx.play("ui_click")
 	_present_upgrade(i)
@@ -1775,7 +1851,9 @@ func confirm_next_floor() -> void:
 		Sfx.play("upgrade_pick")
 	else:
 		Sfx.play("ui_click")
+	_drop_unheld_binds()
 	_hide_pick_screen()
+	_clear_fire_state()
 	if reward_picks_left > 1:
 		reward_picks_left -= 1
 		reward_pick_index += 1
@@ -1864,7 +1942,10 @@ func discard_slot_at(index: int) -> void:
 		return
 	if index < 0 or index >= player.slots.size():
 		return
+	var discarded_id := str(player.slots[index].get("id", ""))
 	UpgradeRulesLib.discard_slot(player, index)
+	if discarded_id == "charge" or discarded_id == "flow":
+		skill_binds[discarded_id] = "auto"
 	player.cores = int(player.cores) - cost
 	upgrade_notice = ""
 	_buff_signature = ""
@@ -2475,12 +2556,27 @@ func _build_button_row() -> void:
 	collection_btn.visible = false
 	collection_btn.pressed.connect(_on_collection_pressed)
 	button_row.add_child(collection_btn)
+	settings_btn = Button.new()
+	settings_btn.name = "SettingsBtn"
+	settings_btn.custom_minimum_size = Vector2(200, 56)
+	settings_btn.focus_mode = Control.FOCUS_NONE
+	for st2 in ["normal", "hover", "pressed", "focus"]:
+		settings_btn.add_theme_stylebox_override(st2, secondary_btn.get_theme_stylebox(st2))
+	for ck2 in ["font_color", "font_hover_color", "font_pressed_color"]:
+		settings_btn.add_theme_color_override(ck2, Color(0.16, 0.12, 0.1))
+	settings_btn.add_theme_font_size_override("font_size", 22)
+	settings_btn.text = "设置"
+	settings_btn.visible = false
+	settings_btn.pressed.connect(_open_settings)
+	button_row.add_child(settings_btn)
 	parent.add_child(button_row)
 	parent.move_child(button_row, idx)
 
 func _set_buttons(primary_text: String, secondary_text: String = "") -> void:
 	if collection_btn:
 		collection_btn.visible = false
+	if settings_btn:
+		settings_btn.visible = false
 	primary_btn.text = primary_text
 	primary_btn.visible = primary_text != ""
 	secondary_btn.text = secondary_text
@@ -2513,6 +2609,7 @@ func _leave_combat_view() -> void:
 	spawn_markers.clear()
 	banner = {}
 	picked_upgrades.clear()
+	_reset_skill_binds()
 	current_choices.clear()
 	floor_spawns.clear()
 	_hide_challenge_screen()
@@ -2570,7 +2667,7 @@ func _show_home() -> void:
 		icons.add_child(TowerUI.icon(_tex(str(_upgrade_by_id(id).icon)), 88 if portrait else 50))
 	extra_box.add_child(icons)
 	extra_box.add_child(_info_row("移动", "按住屏幕使用摇杆" if portrait else "WASD / 方向键，或按住屏幕移动"))
-	extra_box.add_child(_info_row("攻击", "靠近敌人后自动攻击"))
+	extra_box.add_child(_info_row("攻击", _home_attack_hint(portrait)))
 	extra_box.add_child(_info_row("选卡", "清层后选一张卡，也可以跳过"))
 	note_label.text = "战斗中可在右上角静音" if portrait else "Enter 开始   ·   P 暂停   ·   M 静音"
 	note_label.add_theme_font_size_override("font_size", 28 if portrait else 15)
@@ -2578,6 +2675,8 @@ func _show_home() -> void:
 	_apply_menu_chrome_for_window()
 	_set_buttons("开始爬塔")
 	collection_btn.visible = false
+	if settings_btn:
+		settings_btn.visible = true
 	_sync_panel_bg()
 	if not primary_btn.pressed.is_connected(_on_primary_pressed):
 		primary_btn.pressed.connect(_on_primary_pressed)
@@ -3472,6 +3571,8 @@ func _on_viewport_size_changed() -> void:
 			_present_challenge()
 		elif state == State.PAUSED:
 			_show_pause_panel()
+		elif settings_root != null and settings_root.visible:
+			_open_settings()
 
 func _sync_panel_bg() -> void:
 	if panel_bg == null:
@@ -3655,8 +3756,25 @@ func _draw_charge_bar() -> void:
 			ratio = clampf(1.0 - float(player.get("charge_cd", 0.0)) / total, 0.0, 1.0)
 		draw_rect(Rect2(origin - Vector2(1, 1), Vector2(bar_w + 2, bar_h + 2)), Color(0.08, 0.06, 0.05, 0.9), true)
 		draw_rect(Rect2(origin, Vector2(bar_w * ratio, bar_h)), fill, true)
+		_draw_skill_bind_label("charge", origin, bar_w, float(player.get("charge_cd", 0.0)) <= 0.0 and float(player.get("charge_t", 0.0)) <= 0.0)
 		origin.y += bar_h + 4.0
 	_draw_flow_bar(origin, bar_w, bar_h)
+
+func _draw_skill_bind_label(id: String, origin: Vector2, bar_w: float, ready: bool) -> void:
+	var bind := str(skill_binds.get(id, "auto"))
+	var tag := "自动"
+	if bind == "shift":
+		tag = "Shift"
+	elif bind == "space":
+		tag = "空格"
+	if ready:
+		tag += " 就绪"
+	var col := TowerUI.MINT if ready else TowerUI.MUTED
+	var pos := _world_to_screen(origin + Vector2(bar_w + 6.0, 8.0))
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	draw_string_outline(_ui_font, pos, tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, 3, Color(0.04, 0.04, 0.08, 0.9))
+	draw_string(_ui_font, pos, tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col)
+	_world_base_transform()
 
 func _draw_flow_bar(origin: Vector2, bar_w: float, bar_h: float) -> void:
 	if _effect_stacks("flow") <= 0:
@@ -3674,6 +3792,7 @@ func _draw_flow_bar(origin: Vector2, bar_w: float, bar_h: float) -> void:
 		ratio = clampf(1.0 - float(player.get("flow_cd", 0.0)) / total, 0.0, 1.0)
 	draw_rect(Rect2(origin - Vector2(1, 1), Vector2(bar_w + 2, bar_h + 2)), Color(0.05, 0.08, 0.12, 0.9), true)
 	draw_rect(Rect2(origin, Vector2(bar_w * ratio, bar_h)), fill, true)
+	_draw_skill_bind_label("flow", origin, bar_w, float(player.get("flow_cd", 0.0)) <= 0.0 and float(player.get("flow_t", 0.0)) <= 0.0)
 
 func _hide_pick_screen() -> void:
 	if pick_root != null:
@@ -3717,6 +3836,7 @@ func _hide_challenge_screen() -> void:
 func _present_challenge() -> void:
 	state = State.CHALLENGE
 	_reset_joystick()
+	_clear_fire_state()
 	_hide_pick_screen()
 	_close_pause()
 	_hide_overlay()
@@ -3763,7 +3883,7 @@ func _present_challenge() -> void:
 	var title := _mk_label("第 %d 层  ·  奖励关" % (floor_index + 1), 46 if portrait else 32, TowerUI.GOLD)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
-	var hint := _mk_label("可以选择挑战，也可以直接开始。", 30 if portrait else 17, TowerUI.MUTED)
+	var hint := _mk_label("可选挑战。成功后五选一，其中两张是效果卡。两个挑战可同时选，任一失败则没有挑战奖励。", 30 if portrait else 17, TowerUI.MUTED)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(hint)
@@ -3820,6 +3940,7 @@ func confirm_challenge() -> void:
 func _open_pause() -> void:
 	if state != State.PLAYING:
 		return
+	_clear_fire_state()
 	state = State.PAUSED
 	_reset_joystick()
 	_show_pause_panel()
@@ -3928,6 +4049,7 @@ func _show_upgrade() -> void:
 
 func _present_upgrade(changed: int = -1) -> void:
 	_reset_joystick()
+	_clear_fire_state()
 	_hide_overlay()
 	var hud_bar := get_node_or_null("HUD/HudBar")
 	if hud_bar:
@@ -3988,6 +4110,8 @@ func _present_upgrade(changed: int = -1) -> void:
 	if reward_pick_total > 0:
 		heading.text = "挑战奖励  %d / %d" % [reward_pick_index, reward_pick_total]
 		hint_text = "点一张卡，再点继续。" if reward_picks_left > 1 else "点一张卡，再点下一层。"
+	elif bool(ConfigDB.floors[floor_index].get("isBoss", false)):
+		hint_text = "点一张卡，再点下一层。效果卡出现概率提高。"
 	var hint_color := TowerUI.MUTED
 	if pending_pick >= 0 and pending_pick < current_choices.size():
 		var picked: Dictionary = current_choices[pending_pick]
@@ -4001,7 +4125,11 @@ func _present_upgrade(changed: int = -1) -> void:
 		hint_color = TowerUI.RED
 	var notice := _mk_label(hint_text, 29 if portrait else 16, hint_color)
 	notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	notice.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	outer.add_child(notice)
+	var bind_box := _skill_bind_panel()
+	if bind_box != null:
+		outer.add_child(bind_box)
 	var scroll := ScrollContainer.new()
 	scroll.name = "Offers"
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -4047,20 +4175,39 @@ func _offer_column(i: int, deal_delay: float) -> Control:
 	var selected: bool = pending_pick == i
 	var portrait := _window_is_portrait()
 	var compact := current_choices.size() >= 5
+	var blocked := UpgradeRulesLib.exclusive_blocked(player, u)
 	var col := VBoxContainer.new()
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.add_theme_constant_override("separation", 8)
+	var any_blocked := false
+	for choice in current_choices:
+		if UpgradeRulesLib.exclusive_blocked(player, choice):
+			any_blocked = true
+			break
+	if blocked:
+		var conflict := _upgrade_by_id(UpgradeRulesLib.exclusive_conflict_id(player, u))
+		var warn := _mk_label("请先移除持有的%s" % str(conflict.get("name", "")), 22 if portrait else 13, TowerUI.RED)
+		warn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		warn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		col.add_child(warn)
+	elif any_blocked:
+		var spacer := _mk_label(" ", 22 if portrait else 13, TowerUI.RED)
+		spacer.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		col.add_child(spacer)
 	var btn := Button.new()
-	var base_h := 464.0 if portrait else 218.0
+	var base_h := 520.0 if portrait else 268.0
 	if compact:
-		base_h = 344.0 if portrait else 246.0
+		base_h = 400.0 if portrait else 292.0
 	btn.custom_minimum_size = Vector2(0, base_h)
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn.focus_mode = Control.FOCUS_NONE
-	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	for st in ["normal", "hover", "pressed", "focus"]:
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not blocked else Control.CURSOR_ARROW
+	btn.disabled = blocked
+	for st in ["normal", "hover", "pressed", "focus", "disabled"]:
 		btn.add_theme_stylebox_override(st, StyleBoxEmpty.new())
-	if not selected and pending_pick >= 0:
+	if blocked:
+		btn.modulate = Color(0.48, 0.50, 0.54)
+	elif not selected and pending_pick >= 0:
 		btn.modulate = Color(0.81, 0.83, 0.88)
 	var art := CardFace.new()
 	btn.add_child(art)
@@ -4102,6 +4249,9 @@ func _offer_column(i: int, deal_delay: float) -> Control:
 	desc_l.text = "[center]%s[/center]" % str(face.body)
 	desc_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	texts.add_child(desc_l)
+	var icons := _card_stat_icons(str(u.get("id", "")))
+	if icons != null:
+		texts.add_child(icons)
 	var idx := i
 	btn.pressed.connect(func(): choose_upgrade(idx))
 	choice_buttons.append(btn)
@@ -4170,12 +4320,16 @@ func _card_face(card: Dictionary, selected: bool) -> Dictionary:
 	var id := str(card.get("id", ""))
 	var held := _effect_stacks(id)
 	var cap := int(card.get("maxStacks", 0))
-	var upgrade := selected and str(card.get("cardType", "")) == "effect" and held > 0 and (cap <= 0 or held < cap)
-	var level := held + 1 if upgrade else 1
+	var is_effect := str(card.get("cardType", "")) == "effect"
+	var level := 1
+	if is_effect:
+		level = held + 1
+		if cap > 0:
+			level = mini(level, cap)
 	var title := str(card.get("name", ""))
-	if upgrade:
+	if is_effect and held > 0:
 		title = _plus_name(title, held)
-	return {"title": title, "body": _card_body(id, level, upgrade, str(card.get("desc", "")))}
+	return {"title": title, "body": _card_body(id, level, true, str(card.get("desc", "")))}
 
 func _plus_name(base: String, pluses: int) -> String:
 	var out := base
@@ -4192,33 +4346,35 @@ func _card_body(id: String, level: int, green: bool, fallback: String) -> String
 	if id == "multishot":
 		var bullets: int = [2, 3, 4][clampi(level - 1, 0, 2)]
 		var pct: int = [90, 80, 70][clampi(level - 1, 0, 2)]
-		return "一次攻击射出%s发子弹，每发伤害变为%s" % [_gnum(str(bullets), green), _gnum("%d%%" % pct, green)]
+		return "一次射出%s发子弹，每发伤害变为%s" % [_gnum(str(bullets), green), _gnum("%d%%" % pct, green)]
 	if id == "split":
 		if level <= 1:
-			return "命中后分成2颗，伤害为50%"
-		return "可以分裂%s次，第二次伤害为%s" % [_gnum("2", true), _gnum("25%", true)]
+			return "命中后分成2颗，伤害为50%%，可分裂%s次" % _gnum("1", green)
+		return "命中后分成2颗，伤害为50%%，可分裂%s次" % _gnum("2", green)
 	if id == "bounce":
 		var times := "1" if level <= 1 else "2"
-		return "可以弹射%s次，每次伤害变为70%%" % _gnum(times, green)
+		return "命中后弹向其他敌人，可弹射%s次，每次伤害变为70%%" % _gnum(times, green)
 	if id == "pierce":
-		return "子弹穿透敌人，之后每个伤害降低30%"
+		return "子弹穿透敌人，每穿过一个伤害降低30%"
 	if id == "charge":
-		var cds := [12, 10, 8]
+		var cds := [12.0, 10.0, 8.0]
 		var durs := [3.0, 3.5, 4.0]
-		var rads := [250, 310, 370]
 		var idx := clampi(level - 1, 0, 2)
 		var dur := _num_text(durs[idx])
-		return "冷却%s秒，冲撞%s秒，结束撞击弹开%s" % [_gnum(str(cds[idx]), green), _gnum(dur, green), _gnum(str(rads[idx]), green)]
+		var cd := _pretty_num(_preview_scaled_cd(float(cds[idx])))
+		return "冲撞%s秒，撞杀生命比你低的敌人，否则造成当前生命60%%的伤害，结束时震开周围敌人。冷却%s秒" % [_gnum(dur, green), _gnum(cd, green)]
 	if id == "blast":
-		return "命中后爆炸，波及附近敌人"
+		return "命中后爆炸，对周围敌人造成该子弹35%的伤害"
 	if id == "cycle":
 		var pcts := [15, 30, 45]
 		var pct: int = pcts[clampi(level - 1, 0, 2)]
-		return "所有冷却缩短%s" % _gnum("%d%%" % pct, green)
+		return "所有技能冷却缩短%s" % _gnum("%d%%" % pct, green)
 	if id == "flow":
-		return "敌人变慢，伤害提高，攻击加快"
+		var dur := _pretty_num(_flow_duration_for_preview())
+		var cd := _pretty_num(_preview_scaled_cd(float(_upgrade_by_id("flow").get("cooldown", 20.0))))
+		return "敌人减速80%%，自身伤害+30%%，攻速+50%%，持续%s秒。冷却%s秒" % [_gnum(dur, green), _gnum(cd, green)]
 	if id == "fate":
-		return "濒死消耗10核心，暂停后复活"
+		return "濒死时消耗10核心复活，获得200临时生命，3秒内伤害+30%，攻速+25%"
 	return fallback
 
 func _is_spec_card(card: Dictionary) -> bool:
@@ -4303,8 +4459,11 @@ func _fmt_time(t: float) -> String:
 	return "%d 分 %02d 秒" % [s / 60, s % 60] if s >= 60 else "%d 秒" % s
 
 func _show_end(win: bool) -> void:
+	_clear_fire_state()
 	_reset_joystick()
 	_update_joystick_visibility()
+	_hide_pick_screen()
+	_hide_challenge_screen()
 	_set_menu_backdrop(false)
 	overlay.visible = true
 	var accent := TowerUI.GOLD if win else TowerUI.RED
@@ -4342,7 +4501,7 @@ func _show_end(win: bool) -> void:
 	var cap := _mk_label("本局强化", 17, TowerUI.GOLD)
 	cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	block.add_child(cap)
-	block.add_child(_upgrade_icons_row(picked_upgrades))
+	block.add_child(_upgrade_icons_row(_held_settlement_cards()))
 	extra_box.add_child(block)
 	note_label.text = "按 返回主页 或 Enter 回到主页"
 	note_label.add_theme_font_size_override("font_size", 13)
@@ -4529,3 +4688,310 @@ func _debug_hurt() -> void:
 		start_run()
 	start_floor(2)
 	player.hp = player.max_hp * 0.25
+
+func _slam_start_timer(kind: String, slam_cfg: Dictionary) -> float:
+	var cd := float(slam_cfg.get("cooldown", 3.5))
+	if kind == "boss_ranged":
+		return cd
+	return cd * 0.5
+
+func _force_auto_fire() -> bool:
+	if OS.has_feature("mobile") or OS.has_feature("android") or OS.has_feature("ios"):
+		return true
+	if OS.has_feature("web"):
+		var ua = JavaScriptBridge.eval("navigator.userAgent", true)
+		if ua != null and str(ua).to_lower().contains("android"):
+			return true
+		if ua != null:
+			var text := str(ua).to_lower()
+			if text.contains("iphone") or text.contains("ipad") or text.contains("ipod") or text.contains("mobile"):
+				return true
+	return false
+
+func _using_manual_fire() -> bool:
+	if autoplay or _force_auto_fire():
+		return false
+	return fire_mode == "manual"
+
+func _home_attack_hint(portrait: bool) -> String:
+	if _force_auto_fire():
+		return "靠近敌人后自动攻击"
+	if fire_mode == "manual":
+		return "瞄准鼠标，左键开火"
+	return "靠近敌人后自动攻击"
+
+func _clear_fire_state() -> void:
+	fire_toggle_on = false
+	fire_hold_armed = false
+
+func _pointer_over_ui() -> bool:
+	var hovered := get_viewport().gui_get_hovered_control()
+	return hovered != null
+
+func _handle_manual_fire_button(pressed: bool) -> void:
+	if state != State.PLAYING:
+		_clear_fire_state()
+		return
+	if pressed:
+		if _pointer_over_ui():
+			return
+		if fire_trigger == "toggle":
+			fire_toggle_on = not fire_toggle_on
+		else:
+			fire_hold_armed = true
+	else:
+		fire_hold_armed = false
+
+func _wants_manual_fire() -> bool:
+	if fire_trigger == "toggle":
+		return fire_toggle_on
+	return debug_force_fire or (fire_hold_armed and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT))
+
+func _aim_player_at_mouse() -> void:
+	if player.is_empty():
+		return
+	var aim := 0.0
+	if debug_aim_angle != null:
+		aim = float(debug_aim_angle)
+	else:
+		var world := _screen_to_world(get_viewport().get_mouse_position())
+		var delta: Vector2 = world - player.pos
+		if delta.length() < 1.0:
+			return
+		aim = delta.angle()
+	player.facing = aim
+	if absf(cos(aim)) > 0.05:
+		player.face_left = cos(aim) < 0.0
+
+func _skill_is_auto(id: String) -> bool:
+	return str(skill_binds.get(id, "auto")) == "auto"
+
+func _reset_skill_binds() -> void:
+	skill_binds = {"charge": "auto", "flow": "auto"}
+
+func _pending_card_id() -> String:
+	if pending_pick < 0 or pending_pick >= current_choices.size():
+		return ""
+	return str(current_choices[pending_pick].get("id", ""))
+
+func _drop_unheld_binds() -> void:
+	for id in ["charge", "flow"]:
+		if _effect_stacks(id) <= 0 and _pending_card_id() != id:
+			skill_binds[id] = "auto"
+
+func bind_skill(id: String, key: String) -> void:
+	if id != "charge" and id != "flow":
+		return
+	if key != "auto" and key != "shift" and key != "space":
+		return
+	if _effect_stacks(id) <= 0 and _pending_card_id() != id:
+		return
+	if key != "auto":
+		for other in ["charge", "flow"]:
+			if other != id and str(skill_binds.get(other, "auto")) == key:
+				skill_binds[other] = "auto"
+	skill_binds[id] = key
+
+func _try_bound_skills(keycode: int) -> void:
+	var key := "shift" if keycode == KEY_SHIFT else "space"
+	if str(skill_binds.get("charge", "auto")) == key:
+		_try_start_charge()
+	if str(skill_binds.get("flow", "auto")) == key:
+		_try_start_flow()
+
+func _pretty_num(x: float) -> String:
+	if absf(x - roundf(x)) < 0.05:
+		return str(int(roundf(x)))
+	return "%.1f" % x
+
+func _preview_scaled_cd(base: float) -> float:
+	return base * (1.0 - _cycle_ratio())
+
+func _flow_duration_for_preview() -> float:
+	var card := _upgrade_by_id("flow")
+	return float(card.get("baseDuration", 1.5)) + float(card.get("perMove", 0.5)) * float(_move_card_count())
+
+func _card_stat_icons(id: String) -> Control:
+	var ids: Array = []
+	if id == "charge":
+		ids = ["hp_boost", "move_boost"]
+	elif id == "flow":
+		ids = ["move_boost"]
+	if ids.is_empty():
+		return null
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var px := 32 if _window_is_portrait() else 20
+	for icon_id in ids:
+		row.add_child(TowerUI.icon(_tex(str(_upgrade_by_id(str(icon_id)).icon)), px))
+	return row
+
+func _skill_bind_panel() -> Control:
+	var ids: Array = []
+	for id in ["charge", "flow"]:
+		if _effect_stacks(id) > 0 or _pending_card_id() == id:
+			ids.append(id)
+	if ids.is_empty():
+		return null
+	var portrait := _window_is_portrait()
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	for id in ids:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		row.alignment = BoxContainer.ALIGNMENT_CENTER
+		var name_l := _mk_label(str(_upgrade_by_id(id).get("name", id)), 26 if portrait else 15, TowerUI.GOLD)
+		row.add_child(name_l)
+		for pair in [["auto", "自动"], ["shift", "Shift"], ["space", "空格"]]:
+			var btn := Button.new()
+			btn.text = str(pair[1])
+			btn.focus_mode = Control.FOCUS_NONE
+			btn.custom_minimum_size = Vector2(88 if portrait else 64, 48 if portrait else 32)
+			btn.add_theme_font_size_override("font_size", 24 if portrait else 14)
+			var chosen := str(skill_binds.get(id, "auto")) == str(pair[0])
+			TowerUI.button(btn, chosen)
+			var skill_id := str(id)
+			var bind_key := str(pair[0])
+			btn.pressed.connect(func():
+				bind_skill(skill_id, bind_key)
+				Sfx.play("ui_click")
+				_present_upgrade()
+			)
+			row.add_child(btn)
+		box.add_child(row)
+	return box
+
+func _held_settlement_cards() -> Array:
+	var list: Array = []
+	var seen_spec := {}
+	for u in picked_upgrades:
+		if str(u.get("cardType", "")) == "spec" or str(u.get("effect", "")) == "specialize":
+			list.append(u)
+			seen_spec[str(u.get("id", ""))] = true
+	if player.is_empty() or not (player.get("slots") is Array):
+		return list
+	for slot in player.slots:
+		var card := _upgrade_by_id(str(slot.get("id", "")))
+		if card.is_empty():
+			continue
+		var copies := 1
+		if str(slot.get("card_type", "")) == "effect":
+			copies = maxi(1, int(slot.get("stacks", 1)))
+		for _i in copies:
+			list.append(card)
+	return list
+
+func _load_play_settings() -> void:
+	fire_mode = "auto"
+	fire_trigger = "hold"
+	if not FileAccess.file_exists(PLAY_SAVE_PATH):
+		return
+	var f := FileAccess.open(PLAY_SAVE_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var data = JSON.parse_string(f.get_as_text())
+	if not (data is Dictionary):
+		return
+	if str(data.get("fireMode", "auto")) == "manual":
+		fire_mode = "manual"
+	if str(data.get("fireTrigger", "hold")) == "toggle":
+		fire_trigger = "toggle"
+
+func _save_play_settings() -> void:
+	var f := FileAccess.open(PLAY_SAVE_PATH, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify({"fireMode": fire_mode, "fireTrigger": fire_trigger}, "\t"))
+
+func _open_settings() -> void:
+	if state != State.HOME:
+		return
+	if settings_root == null or not settings_root.visible:
+		Sfx.play("ui_click")
+	var hud: CanvasLayer = get_node("HUD")
+	if settings_root == null:
+		settings_root = Control.new()
+		settings_root.name = "SettingsScreen"
+		settings_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+		settings_root.mouse_filter = Control.MOUSE_FILTER_STOP
+		settings_root.z_index = 70
+		hud.add_child(settings_root)
+	for c in settings_root.get_children():
+		settings_root.remove_child(c)
+		c.queue_free()
+	settings_root.visible = true
+	var dim := ColorRect.new()
+	dim.color = Color(TowerUI.INK, 0.82)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	settings_root.add_child(dim)
+	var portrait := _window_is_portrait()
+	var host := CenterContainer.new()
+	host.set_anchors_preset(Control.PRESET_FULL_RECT)
+	settings_root.add_child(host)
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(760 if portrait else 520, 0)
+	card.add_theme_stylebox_override("panel", TowerUI.box(TowerUI.PANEL, TowerUI.GOLD, 14, 2, 22))
+	host.add_child(card)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 14 if portrait else 10)
+	card.add_child(box)
+	var title := _mk_label("设置", 44 if portrait else 28, TowerUI.GOLD)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(title)
+	var locked := _force_auto_fire()
+	box.add_child(_settings_choice_row("开火", [["auto", "自动"], ["manual", "手动"]], fire_mode if not locked else "auto", locked, true))
+	if fire_mode == "manual" and not locked:
+		box.add_child(_settings_choice_row("方式", [["hold", "按住左键"], ["toggle", "左键开关"]], fire_trigger, false, false))
+	var note := "触屏设备固定自动开火。"
+	if locked:
+		note = "当前是触屏设备，固定自动开火。"
+	var note_l := _mk_label(note, 26 if portrait else 15, TowerUI.MUTED)
+	note_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	note_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(note_l)
+	var close := Button.new()
+	close.text = "关闭"
+	close.custom_minimum_size = Vector2(0, 72 if portrait else 48)
+	close.focus_mode = Control.FOCUS_NONE
+	close.add_theme_font_size_override("font_size", 26 if portrait else 18)
+	TowerUI.button(close, true)
+	close.pressed.connect(func():
+		_close_settings()
+		if state == State.HOME:
+			_show_home()
+	)
+	box.add_child(close)
+
+func _settings_choice_row(label: String, options: Array, current: String, locked: bool, is_mode: bool) -> Control:
+	var portrait := _window_is_portrait()
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_child(_mk_label(label, 28 if portrait else 16, TowerUI.TEXT))
+	for pair in options:
+		var btn := Button.new()
+		btn.text = str(pair[1])
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.disabled = locked
+		btn.custom_minimum_size = Vector2(140 if portrait else 108, 56 if portrait else 36)
+		btn.add_theme_font_size_override("font_size", 26 if portrait else 16)
+		TowerUI.button(btn, str(pair[0]) == current)
+		var value := str(pair[0])
+		btn.pressed.connect(func():
+			if is_mode:
+				fire_mode = value
+			else:
+				fire_trigger = value
+			_save_play_settings()
+			_open_settings()
+		)
+		row.add_child(btn)
+	return row
+
+func _close_settings() -> void:
+	if settings_root != null:
+		settings_root.visible = false
+

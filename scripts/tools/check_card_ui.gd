@@ -48,6 +48,9 @@ func _run() -> void:
 				var desc := face.find_children("*", "RichTextLabel", true, false)[0] as RichTextLabel
 				_check(btn.get_global_rect().encloses(desc.get_global_rect()), "描述超出卡面：" + str(card.id))
 				_check(desc.get_content_height() <= desc.size.y + 1, "描述未完整显示：" + str(card.id))
+				if str(card.id) == "charge" or str(card.id) == "flow":
+					var icons := btn.find_children("*", "TextureRect", true, false)
+					_check(icons.size() >= (2 if str(card.id) == "charge" else 1), "效果卡缺少属性图标：" + str(card.id))
 
 	game.current_choices = [game._upgrade_by_id("atk_boost"), game._upgrade_by_id("hp_spec"), game._upgrade_by_id("cycle")]
 	game._present_upgrade()
@@ -82,6 +85,37 @@ func _run() -> void:
 		_check(game.reward_pick_index == round_index and game.choice_buttons.size() == 5, "奖励轮次或卡数异常")
 		game.confirm_next_floor()
 	_check(game.floor_index == 1 and game.state == game.State.PLAYING, "连续领奖后未进入下一层")
+	game.reward_debug = 0
+	game.start_run()
+	game.apply_upgrade(game._upgrade_by_id("bounce"))
+	game.player.cores = 4
+	game.state = game.State.UPGRADE
+	game.current_choices = [game._upgrade_by_id("pierce"), game._upgrade_by_id("blast"), game._upgrade_by_id("charge")]
+	game.pending_pick = -1
+	game._present_upgrade()
+	for frame in 4:
+		await process_frame
+	_check(game.choice_buttons[0].disabled and game.choice_buttons[1].disabled, "互斥卡应变灰且不可选")
+	_check(not game.choice_buttons[2].disabled, "不冲突的卡仍可选")
+	var pierce_col: Control = game.choice_buttons[0].get_parent()
+	var warn := pierce_col.get_child(0) as Label
+	_check(warn != null and warn.text.find("子弹弹射") >= 0, "互斥提示应写出实际冲突卡名")
+	game.choice_buttons[0].get_parent().get_child(2).pressed.emit()
+	_check(game.player.cores == 4 - int(db.settings.rerollCost), "变灰卡刷新仍扣核心")
+	_check(game.choice_buttons.size() == 3, "变灰时刷新后仍是三张候选")
+	game.discard_slot_at(0)
+	for frame in 3:
+		await process_frame
+	_check(not game.choice_buttons[0].disabled, "丢弃冲突卡后应立即恢复")
+	game.pending_pick = -1
+	game.current_choices = [game._upgrade_by_id("charge"), game._upgrade_by_id("flow"), game._upgrade_by_id("cycle")]
+	game._present_upgrade()
+	game.choice_buttons[0].pressed.emit()
+	_check(game.pick_root.find_child("SettingsScreen", true, false) == null, "选卡界面不应误开设置")
+	game.bind_skill("charge", "shift")
+	_check(str(game.skill_binds.charge) == "shift", "待确认的横冲直撞可以先绑定")
+	game.choice_buttons[0].pressed.emit()
+	_check(str(game.skill_binds.charge) == "auto", "取消待确认后未持有的绑定应清掉")
 	for frame in 5:
 		await process_frame
 	if failures == 0:

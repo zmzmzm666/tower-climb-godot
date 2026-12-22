@@ -87,7 +87,7 @@
   {
     "id": "split",
     "name": "子弹分裂",
-    "desc": "命中后分成2颗，伤害为50%",
+    "desc": "命中后分成2颗，伤害为50%，可分裂1次",
     "effect": "split",
     "value": 0.5,
     "weight": 2,
@@ -100,7 +100,7 @@
   {
     "id": "bounce",
     "name": "子弹弹射",
-    "desc": "可以弹射1次，每次伤害变为70%",
+    "desc": "命中后弹向其他敌人，可弹射1次，每次伤害变为70%",
     "effect": "bounce",
     "value": 0.7,
     "retain": 0.7,
@@ -115,7 +115,7 @@
   {
     "id": "multishot",
     "name": "多重射击",
-    "desc": "一次攻击射出2发子弹，每发伤害变为90%",
+    "desc": "一次射出2发子弹，每发伤害变为90%",
     "effect": "multishot",
     "weight": 2,
     "maxStacks": 3,
@@ -127,7 +127,7 @@
   {
     "id": "pierce",
     "name": "绝对穿射",
-    "desc": "子弹穿透敌人，之后每个伤害降低30%",
+    "desc": "子弹穿透敌人，每穿过一个伤害降低30%",
     "effect": "pierce",
     "value": 0.3,
     "falloff": 0.3,
@@ -142,7 +142,7 @@
   {
     "id": "charge",
     "name": "横冲直撞",
-    "desc": "冷却12秒，冲撞3秒，结束时撞击弹开",
+    "desc": "冲撞3秒，撞杀生命比你低的敌人，否则造成当前生命60%的伤害，结束时震开周围敌人。冷却12秒",
     "effect": "charge",
     "value": 0.6,
     "weight": 2,
@@ -165,11 +165,11 @@
   {
     "id": "blast",
     "name": "子弹爆破",
-    "desc": "命中后爆炸，波及附近敌人",
+    "desc": "命中后爆炸，对周围敌人造成该子弹35%的伤害",
     "effect": "blast",
     "weight": 2,
     "maxStacks": 1,
-    "radius": 40,
+    "radius": 100,
     "ratio": 0.35,
     "exclusive": ["bounce", "pierce"],
     "icon": "res://assets/cards/blast.svg",
@@ -180,7 +180,7 @@
   {
     "id": "cycle",
     "name": "循环",
-    "desc": "所有冷却缩短15%",
+    "desc": "所有技能冷却缩短15%",
     "effect": "cycle",
     "weight": 2,
     "maxStacks": 3,
@@ -193,7 +193,7 @@
   {
     "id": "flow",
     "name": "心流时刻",
-    "desc": "敌人变慢，伤害提高，攻击加快",
+    "desc": "敌人减速80%，自身伤害+30%，攻速+50%，持续1.5秒。冷却20秒",
     "effect": "flow",
     "weight": 2,
     "maxStacks": 1,
@@ -211,7 +211,7 @@
   {
     "id": "fate",
     "name": "逆转大局",
-    "desc": "濒死消耗10核心，暂停后复活",
+    "desc": "濒死时消耗10核心复活，获得200临时生命，3秒内伤害+30%，攻速+25%",
     "effect": "fate",
     "weight": 2,
     "maxStacks": 1,

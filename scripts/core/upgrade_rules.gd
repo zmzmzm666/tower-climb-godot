@@ -51,11 +51,15 @@ static func at_hold_limit(player: Dictionary, card: Dictionary) -> bool:
 	return _count_id(player, str(card.get("id", ""))) >= cap
 
 static func exclusive_blocked(player: Dictionary, card: Dictionary) -> bool:
+	return exclusive_conflict_id(player, card) != ""
+
+static func exclusive_conflict_id(player: Dictionary, card: Dictionary) -> String:
 	_ensure_state(player)
 	for raw in card.get("exclusive", []):
-		if _find_slot(player, str(raw)) >= 0:
-			return true
-	return false
+		var other := str(raw)
+		if _find_slot(player, other) >= 0:
+			return other
+	return ""
 
 static func discard_slot(player: Dictionary, index: int) -> void:
 	_ensure_state(player)
