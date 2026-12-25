@@ -20,6 +20,7 @@ func _run() -> void:
 	var db := root.get_node("ConfigDB")
 	# 不启动音频播放，测试退出时无需等待音效结束。
 	root.get_node("Sfx")._streams.clear()
+	_check_fire_mode_defaults(game)
 	game.reward_debug = 0
 	game.start_run()
 	game.state = game.State.UPGRADE
@@ -113,6 +114,47 @@ func _run() -> void:
 	if failures == 0:
 		print("CARD UI CHECK OK: ", cards.size(), " cards")
 	quit(0 if failures == 0 else 1)
+
+func _play_settings_path() -> String:
+	return ProjectSettings.globalize_path("user://play_settings.json")
+
+func _write_play_settings(payload: Dictionary) -> void:
+	var f := FileAccess.open("user://play_settings.json", FileAccess.WRITE)
+	f.store_string(JSON.stringify(payload, "\t"))
+	f.close()
+
+func _clear_play_settings() -> void:
+	var path := _play_settings_path()
+	if FileAccess.file_exists("user://play_settings.json"):
+		DirAccess.remove_absolute(path)
+
+func _check_fire_mode_defaults(game: Node) -> void:
+	_clear_play_settings()
+	game._load_play_settings()
+	_check(game.fire_mode == "manual", "PC 无存档时默认手动开火")
+	_check(game._using_manual_fire(), "PC 无存档时应进入手动开火")
+	_write_play_settings({"fireMode": "auto", "fireTrigger": "hold"})
+	game._load_play_settings()
+	_check(game.fire_mode == "manual", "旧档默认自动应迁移为 PC 手动开火")
+	_write_play_settings({"fireMode": "manual", "fireTrigger": "toggle"})
+	game._load_play_settings()
+	_check(game.fire_mode == "manual" and game.fire_trigger == "toggle", "旧档已选手动应保留")
+	game.fire_mode = "auto"
+	game.fire_trigger = "hold"
+	game._save_play_settings()
+	game.fire_mode = "manual"
+	game._load_play_settings()
+	_check(game.fire_mode == "auto", "设置里选定的自动开火应保存并在下次打开生效")
+	game.fire_mode = "manual"
+	game._save_play_settings()
+	game.fire_mode = "auto"
+	game._load_play_settings()
+	_check(game.fire_mode == "manual", "设置里选定的手动开火应保存并在下次打开生效")
+	_clear_play_settings()
+	game._load_play_settings()
+	game._show_home()
+	var summary := str(game._home_controls_summary())
+	_check(summary.find("左键开火") >= 0 and summary.find("绑键") >= 0, "PC 主页应显示手动开火和技能绑键说明")
 
 func _resize_window(size: Vector2i) -> void:
 	DisplayServer.window_set_size(size)

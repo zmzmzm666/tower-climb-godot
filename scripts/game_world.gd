@@ -76,7 +76,8 @@ var settings_root: Control
 var pick_root: Control
 var pause_root: Control
 const PLAY_SAVE_PATH := "user://play_settings.json"
-var fire_mode: String = "auto"
+const PLAY_SAVE_VERSION := 2
+var fire_mode: String = "manual"
 var fire_trigger: String = "hold"
 var fire_toggle_on: bool = false
 var fire_hold_armed: bool = false
@@ -374,8 +375,8 @@ func _draw() -> void:
 	if ov.r + ov.g + ov.b > 0.01:
 		draw_rect(Rect2(Vector2.ZERO, arena_size), Color(ov, 0.16), true)
 	_draw_card_auras()
-	# attack range
-	if state == State.PLAYING or state == State.UPGRADE:
+	# attack range：自动开火时画出索敌圈；手动开火瞄准鼠标，不画这个圈。
+	if (state == State.PLAYING or state == State.UPGRADE) and not _using_manual_fire():
 		draw_arc(player.pos, player.attack_range, 0, TAU, 64, Color(0.2, 0.35, 0.55, 0.22), 2.0)
 	# spawn markers
 	for m in spawn_markers:
@@ -2670,8 +2671,7 @@ func _show_home() -> void:
 	for id in ["atk_boost", "flow", "hp_spec"]:
 		icons.add_child(TowerUI.icon(_tex(str(_upgrade_by_id(id).icon)), 88 if portrait else 50))
 	extra_box.add_child(icons)
-	extra_box.add_child(_info_row("移动", "按住屏幕使用摇杆" if portrait else "WASD / 方向键，或按住屏幕移动"))
-	extra_box.add_child(_info_row("攻击", _home_attack_hint(portrait)))
+	extra_box.add_child(_info_row("操作", _home_controls_summary()))
 	extra_box.add_child(_info_row("选卡", "清层后选一张卡，也可以跳过"))
 	note_label.text = "战斗中可在右上角静音" if portrait else "Enter 开始   ·   P 暂停   ·   M 静音"
 	note_label.add_theme_font_size_override("font_size", 28 if portrait else 15)
@@ -4718,12 +4718,17 @@ func _using_manual_fire() -> bool:
 		return false
 	return fire_mode == "manual"
 
-func _home_attack_hint(portrait: bool) -> String:
+func _home_controls_summary() -> String:
+	# 触屏固定自动开火。按语义分行，避免「自动」「开火」被拆到下一行。
 	if _force_auto_fire():
-		return "靠近敌人后自动攻击"
+		return "拖动移动 · 自动瞄准开火"
+	if _window_is_portrait():
+		if fire_mode == "manual":
+			return "WASD / 方向键移动\n鼠标瞄准，左键开火\n选卡界面可绑技能键"
+		return "WASD / 方向键移动\n靠近后自动攻击\n选卡界面可绑技能键"
 	if fire_mode == "manual":
-		return "瞄准鼠标，左键开火"
-	return "靠近敌人后自动攻击"
+		return "WASD / 方向键移动\n鼠标瞄准，左键开火（设置可切自动）\n主动技能可在选卡界面绑键"
+	return "WASD / 方向键移动\n靠近敌人后自动攻击（设置可切手动）\n主动技能可在选卡界面绑键"
 
 func _clear_fire_state() -> void:
 	fire_toggle_on = false
@@ -4903,8 +4908,14 @@ func _held_settlement_cards() -> Array:
 			list.append(card)
 	return list
 
+func _default_fire_mode() -> String:
+	# 触屏固定自动；PC 未保存偏好时默认手动开火。
+	if _force_auto_fire():
+		return "auto"
+	return "manual"
+
 func _load_play_settings() -> void:
-	fire_mode = "auto"
+	fire_mode = _default_fire_mode()
 	fire_trigger = "hold"
 	if not FileAccess.file_exists(PLAY_SAVE_PATH):
 		return
@@ -4914,8 +4925,17 @@ func _load_play_settings() -> void:
 	var data = JSON.parse_string(f.get_as_text())
 	if not (data is Dictionary):
 		return
-	if str(data.get("fireMode", "auto")) == "manual":
-		fire_mode = "manual"
+	var saved_mode := str(data.get("fireMode", ""))
+	var save_version := int(data.get("saveVersion", 1))
+	if save_version < PLAY_SAVE_VERSION:
+		# 旧档没有版本号。上一版默认自动，且只有改设置才会写入。
+		# 旧默认「自动」视为尚未形成新偏好，PC 改用手动；已经选手动的保留。
+		if saved_mode == "manual":
+			fire_mode = "manual"
+		else:
+			fire_mode = _default_fire_mode()
+	elif saved_mode == "manual" or saved_mode == "auto":
+		fire_mode = saved_mode
 	if str(data.get("fireTrigger", "hold")) == "toggle":
 		fire_trigger = "toggle"
 
@@ -4923,7 +4943,11 @@ func _save_play_settings() -> void:
 	var f := FileAccess.open(PLAY_SAVE_PATH, FileAccess.WRITE)
 	if f == null:
 		return
-	f.store_string(JSON.stringify({"fireMode": fire_mode, "fireTrigger": fire_trigger}, "\t"))
+	f.store_string(JSON.stringify({
+		"saveVersion": PLAY_SAVE_VERSION,
+		"fireMode": fire_mode,
+		"fireTrigger": fire_trigger,
+	}, "\t"))
 
 func _open_settings() -> void:
 	if state != State.HOME:
